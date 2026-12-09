@@ -132,6 +132,13 @@ at if it does not work:
   interface address.
 - Only UDP `SendTo`/`RecvFrom`/`Bind`/`Connect`/`GetPeerName` are translated.
   Games that use `SendMMsg`/`RecvMMsg` or TCP for local play will not work yet.
+- The sysmodule uses about 3.8 MB of system memory, more than stock ldn_mitm,
+  because the size of a buffer the socket service requires could not be
+  measured and was set generously (`PointerBufferSize` in `ldnmitm_main.cpp`).
+  If the console fails to boot with it installed, that is the first suspect.
+- While internet mode is configured, every game's sockets pass through the
+  sysmodule, not only local wireless sessions. Set `mode = lan` to rule it out
+  when another game misbehaves.
 - SSBU's local wireless mode still has the game's own base input delay.
   Community mods such as
   [local-latency-slider](https://github.com/saad-script/local-latency-slider)

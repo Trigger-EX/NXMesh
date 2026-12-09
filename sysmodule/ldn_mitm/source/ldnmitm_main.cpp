@@ -135,7 +135,9 @@ namespace ams {
         namespace {
 
             struct LdnMitmManagerOptions {
-                static constexpr size_t PointerBufferSize = 0x1000;
+                /* Must be at least as large as that of every service we sit in front of
+                 * (the framework aborts otherwise); bsd:u could not be measured, so be generous. */
+                static constexpr size_t PointerBufferSize = 0x8000;
                 static constexpr size_t MaxDomains = 0x10;
                 static constexpr size_t MaxDomainObjects = 0x100;
                 static constexpr bool   CanDeferInvokeRequest = false;

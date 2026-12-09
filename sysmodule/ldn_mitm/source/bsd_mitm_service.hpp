@@ -24,6 +24,7 @@ namespace ams::mitm::bsd {
     class BsdMitmService : public sf::MitmServiceImplBase {
         public:
             using MitmServiceImplBase::MitmServiceImplBase;
+            ~BsdMitmService();
 
             static bool ShouldMitm(const sm::MitmProcessInfo &client_info) {
                 /* Games only. System modules and applets keep a direct line. */
@@ -36,6 +37,29 @@ namespace ams::mitm::bsd {
             Result Connect(sf::Out<s32> out_ret, sf::Out<s32> out_errno, s32 fd, const sf::InAutoSelectBuffer &addr);
             Result GetPeerName(sf::Out<s32> out_ret, sf::Out<s32> out_errno, sf::Out<u32> out_addrlen, s32 fd, const sf::OutAutoSelectBuffer &addr);
         private:
+            /* A game clones its bsd:u session once per concurrent socket call,
+             * and every clone lands on this one object. Calls we forward by
+             * hand therefore each borrow their own session to the real
+             * service, or a blocking recvfrom would hold up every sendto. */
+            static constexpr size_t ForwardPoolSize = 12;
+            class Forward {
+                NON_COPYABLE(Forward);
+                NON_MOVEABLE(Forward);
+                public:
+                    explicit Forward(BsdMitmService *owner);
+                    ~Forward();
+                    ::Service *get() const { return m_srv; }
+                private:
+                    BsdMitmService *m_owner;
+                    ::Service *m_srv;
+                    int m_index;
+            };
+            os::SdkMutex m_pool_lock;
+            ::Service m_pool[ForwardPoolSize] = {};
+            bool m_pool_open[ForwardPoolSize] = {};
+            bool m_pool_busy[ForwardPoolSize] = {};
+            bool m_pool_clone_failed = false;
+
             Result ForwardWithAddress(u32 cmd_id, sf::Out<s32> out_ret, sf::Out<s32> out_errno, s32 fd, const struct sockaddr_in &sa, size_t addr_size);
     };
     static_assert(ams::mitm::bsd::IsIBsdMitmInterface<BsdMitmService>);

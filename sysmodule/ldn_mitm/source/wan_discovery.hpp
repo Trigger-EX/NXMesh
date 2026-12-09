@@ -62,6 +62,19 @@ namespace ams::mitm::ldn {
 
     /* The running node, or nullptr when no game has internet-mode LDN open.
      * This is what the bsd:u mitm consults on every socket call. */
-    nxm_node *GetActiveNode();
+    /* The running node, or null outside an internet LDN session. The node
+     * stays valid for as long as the reference lives, so keep it short: never
+     * hold one across a blocking call. */
+    class NodeRef {
+        NON_COPYABLE(NodeRef);
+        NON_MOVEABLE(NodeRef);
+        public:
+            NodeRef();
+            ~NodeRef();
+            nxm_node *get() const { return m_node; }
+            explicit operator bool() const { return m_node != nullptr; }
+        private:
+            nxm_node *m_node;
+    };
 
 }

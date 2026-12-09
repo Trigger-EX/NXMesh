@@ -62,6 +62,8 @@ namespace ams::mitm::ldn {
          * LDN session can own it at a time. */
         constinit nxm_node g_node = {};
         constinit std::atomic<nxm_node *> g_active = nullptr;
+        /* bsd:u threads inside a translation; finalize() waits for them. */
+        constinit std::atomic<int> g_node_users = 0;
         constinit std::atomic<WanDiscovery *> g_owner = nullptr;
         constinit std::atomic<bool> g_pump_stop = false;
         constinit std::atomic<bool> g_pending_update = false;
@@ -129,8 +131,18 @@ namespace ams::mitm::ldn {
 
     }
 
-    nxm_node *GetActiveNode() {
-        return g_active.load(std::memory_order_acquire);
+    NodeRef::NodeRef() {
+        g_node_users.fetch_add(1, std::memory_order_acq_rel);
+        m_node = g_active.load(std::memory_order_acquire);
+        if (m_node == nullptr) {
+            g_node_users.fetch_sub(1, std::memory_order_acq_rel);
+        }
+    }
+
+    NodeRef::~NodeRef() {
+        if (m_node != nullptr) {
+            g_node_users.fetch_sub(1, std::memory_order_acq_rel);
+        }
     }
 
     WanDiscovery::WanDiscovery() : m_state(CommState::None), m_initialized(false), m_request_valid(false), m_request{}, m_accept_policy(0), m_adv_size(0), m_adv_data{} {
@@ -286,6 +298,9 @@ namespace ams::mitm::ldn {
     Result WanDiscovery::finalize() {
         if (m_initialized) {
             g_active.store(nullptr, std::memory_order_release);
+            while (g_node_users.load(std::memory_order_acquire) != 0) {
+                os::SleepThread(TimeSpan::FromMilliSeconds(1));
+            }
             nxm_node_leave(std::addressof(g_node));
             g_pump_stop = true;
             os::WaitThread(&g_pump_thread);
@@ -450,6 +465,12 @@ namespace ams::mitm::ldn {
             this->resetNodeChanges();
         }
         this->setState(CommState::StationConnected);
+        if (!nxm_node_room(std::addressof(g_node), nullptr, nullptr)) {
+            /* The room closed between the join and the state change, and the
+             * pump thread saw a state it had nothing to do for. */
+            this->onRoomClosed(static_cast<int>(DisconnectReason::DestroyedBySystem));
+            return ResultConnectFailure;
+        }
         this->onRoomUpdated();
         return 0;
     }
