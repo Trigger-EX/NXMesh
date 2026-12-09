@@ -24,6 +24,7 @@ Atmosphère consoles, with a transport that hides packet loss and avoids relays.
     `bsd:u` traced with socket options and payload heads, `ldn:m` monitor in
     nxdbg, and decoders (`nxdbg ldn`, `ldn_trace`, `ldn_monitor`). Use it to
     record what SSBU's real local wireless session looks like before step 7.
+12. [prototype] WireGuard hub mode (`wg/`, findings in `docs/wireguard.md`).
 
 ## Verification
 

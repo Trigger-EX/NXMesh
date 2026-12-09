@@ -39,6 +39,7 @@ no console to run it on. See [Known unknowns](#known-unknowns).
 | `tools/nxmesh-peer` | Fake "game" for testing a server or a network path from a PC |
 | `sysmodule/nxdbg`, `tools/nxdbg` | USB debug bridge: screenshots, virtual controller, SD files and socket traces, with an MCP server so Claude can drive the console. See [tools/nxdbg](tools/nxdbg/README.md) |
 | `tests/` | Deterministic network simulator tests and a real-socket end-to-end test |
+| `wg/` | Prototype: WireGuard client so consoles can join one VPN hub instead. See [docs/wireguard.md](docs/wireguard.md) |
 
 ## Running the server
 

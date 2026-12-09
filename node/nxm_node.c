@@ -12,6 +12,10 @@
 #include <time.h>
 #include <unistd.h>
 
+#ifndef __SWITCH__
+#include <sys/random.h>
+#endif
+
 #ifdef __SWITCH__
 static void lock_init(nxm_mutex *m) { mutexInit(m); }
 static void lock(nxm_mutex *m) { mutexLock(m); }
@@ -124,6 +128,10 @@ static bool test_drop(nxm_node *n) {
 
 static void cb_send(void *user, nxm_addr to, const uint8_t *data, size_t len) {
     nxm_node *n = user;
+    if (n->cfg.wg_enabled) {
+        nxm_wg_send_udp(&n->wg, n->tunnel_port, to.ip, to.port, data, len, nxm_now_us());
+        return;
+    }
     if (test_drop(n)) return;
     struct sockaddr_in sa = to_sockaddr(to.ip, to.port);
     sendto(n->tunnel_fd, data, len, 0, (struct sockaddr *)&sa, sizeof(sa));
@@ -147,24 +155,92 @@ static void cb_event(void *user, int ev, int arg) {
 }
 
 /* ------------------------------------------------------------------ */
+/* WireGuard prototype glue                                            */
+
+static void wg_env_send(void *user, const uint8_t *data, size_t len) {
+    nxm_node *n = user;
+    if (!nxm_addr_valid(n->wg_endpoint) || test_drop(n)) return;
+    struct sockaddr_in sa = to_sockaddr(n->wg_endpoint.ip, n->wg_endpoint.port);
+    sendto(n->tunnel_fd, data, len, 0, (struct sockaddr *)&sa, sizeof(sa));
+}
+
+static void wg_env_random(void *user, uint8_t *out, size_t len) {
+    (void)user;
+#ifdef __SWITCH__
+    randomGet(out, len);
+#else
+    while (len) {
+        ssize_t r = getrandom(out, len, 0);
+        if (r <= 0) continue;
+        out += r;
+        len -= (size_t)r;
+    }
+#endif
+}
+
+static void wg_env_tai64n(void *user, uint8_t out[12]) {
+    (void)user;
+    uint64_t sec = 0;
+    uint32_t nsec = 0;
+#ifdef __SWITCH__
+    /* Needs the time service. The hub drops handshakes whose timestamp is not
+     * newer than the last one it saw, so a wrong console clock matters. */
+    static bool time_ok;
+    if (!time_ok) time_ok = R_SUCCEEDED(timeInitialize());
+    u64 t = 0;
+    if (time_ok && (R_SUCCEEDED(timeGetCurrentTime(TimeType_NetworkSystemClock, &t)) ||
+                    R_SUCCEEDED(timeGetCurrentTime(TimeType_UserSystemClock, &t))))
+        sec = t;
+    nsec = (uint32_t)(armTicksToNs(armGetSystemTick()) % 1000000000ull);
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    sec = (uint64_t)ts.tv_sec;
+    nsec = (uint32_t)ts.tv_nsec;
+#endif
+    sec += 0x400000000000000aull;
+    for (int i = 0; i < 8; i++) out[i] = (uint8_t)(sec >> (56 - 8 * i));
+    for (int i = 0; i < 4; i++) out[8 + i] = (uint8_t)(nsec >> (24 - 8 * i));
+}
+
+static uint32_t resolve_host(const char *host) {
+    struct in_addr ia;
+    if (inet_aton(host, &ia)) return ntohl(ia.s_addr);
+    struct addrinfo hints, *res = NULL;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_DGRAM;
+    if (getaddrinfo(host, NULL, &hints, &res) != 0 || !res) {
+        if (res) freeaddrinfo(res);
+        return 0;
+    }
+    uint32_t ip = ntohl(((struct sockaddr_in *)res->ai_addr)->sin_addr.s_addr);
+    freeaddrinfo(res);
+    return ip;
+}
+
+static void wg_resolve(nxm_node *n, uint64_t now) {
+    if (!n->cfg.wg_enabled || nxm_addr_valid(n->wg_endpoint)) return;
+    if (n->wg_last_resolve_us && now - n->wg_last_resolve_us < 5000000ull) return;
+    n->wg_last_resolve_us = now ? now : 1;
+    uint32_t ip = resolve_host(n->cfg.wg_endpoint_host);
+    if (!ip) {
+        nlog(n, "cannot resolve wireguard hub '%s' yet", n->cfg.wg_endpoint_host);
+        return;
+    }
+    lock(&n->lock);
+    n->wg_endpoint.ip = ip;
+    n->wg_endpoint.port = n->cfg.wg_endpoint_port;
+    nxm_wg_connect(&n->wg, now);
+    unlock(&n->lock);
+    nlog(n, "wireguard hub %s -> %u.%u.%u.%u:%u", n->cfg.wg_endpoint_host, ip >> 24, (ip >> 16) & 255,
+         (ip >> 8) & 255, ip & 255, n->cfg.wg_endpoint_port);
+}
+
+/* ------------------------------------------------------------------ */
 
 static bool resolve_server(nxm_node *n) {
-    struct in_addr ia;
-    uint32_t ip = 0;
-    if (inet_aton(n->cfg.server_host, &ia)) {
-        ip = ntohl(ia.s_addr);
-    } else {
-        struct addrinfo hints, *res = NULL;
-        memset(&hints, 0, sizeof(hints));
-        hints.ai_family = AF_INET;
-        hints.ai_socktype = SOCK_DGRAM;
-        if (getaddrinfo(n->cfg.server_host, NULL, &hints, &res) != 0 || !res) {
-            if (res) freeaddrinfo(res);
-            return false;
-        }
-        ip = ntohl(((struct sockaddr_in *)res->ai_addr)->sin_addr.s_addr);
-        freeaddrinfo(res);
-    }
+    uint32_t ip = resolve_host(n->cfg.server_host);
     if (!ip) return false;
     lock(&n->lock);
     n->cli.cfg.server.ip = ip;
@@ -203,6 +279,14 @@ int nxm_node_init(nxm_node *n, const nxm_node_cfg *cfg) {
     cc.redundancy = n->cfg.redundancy;
     cc.force_relay = n->cfg.force_relay;
     cc.seed = nxm_now_us() ^ ((uint64_t)n->tunnel_port << 32) ^ (uint64_t)(uintptr_t)n;
+    if (n->cfg.wg_enabled) {
+        /* inside the VPN the server already sees our real (VPN) address */
+        cc.lan.ip = 0;
+        cc.lan.port = 0;
+        if (!n->cfg.wg_endpoint_port) n->cfg.wg_endpoint_port = 51820;
+        nxm_wg_env env = {n, wg_env_send, wg_env_random, wg_env_tai64n};
+        nxm_wg_init(&n->wg, &n->cfg.wg, &env);
+    }
     nxm_client_cbs cb = {n, cb_send, cb_deliver, cb_event};
     nxm_client_init(&n->cli, &cc, &cb);
     return 0;
@@ -217,6 +301,7 @@ void nxm_node_fini(nxm_node *n) {
 }
 
 void nxm_node_poll(nxm_node *n, int timeout_ms) {
+    wg_resolve(n, nxm_now_us());
     if (!n->server_resolved) {
         uint64_t now = nxm_now_us();
         if (n->last_resolve_us == 0 || now - n->last_resolve_us > 5000000ull) {
@@ -256,6 +341,15 @@ void nxm_node_poll(nxm_node *n, int timeout_ms) {
                     if (len < 0) break;
                     if (test_drop(n)) continue;
                     nxm_addr from = {ntohl(sa.sin_addr.s_addr), ntohs(sa.sin_port)};
+                    if (n->cfg.wg_enabled) {
+                        nxm_wg_udp u;
+                        if (!nxm_addr_eq(from, n->wg_endpoint)) continue; /* only the hub speaks to us */
+                        if (!nxm_wg_on_packet(&n->wg, n->rxbuf, (size_t)len, now, &u)) continue;
+                        if (u.dst_port != n->tunnel_port) continue;
+                        nxm_addr inner = {u.src_ip, u.src_port};
+                        nxm_client_on_packet(&n->cli, inner, u.data, u.len, now);
+                        continue;
+                    }
                     nxm_client_on_packet(&n->cli, from, n->rxbuf, (size_t)len, now);
                 } else {
                     nxm_proxy *p = &n->proxies[idx[f]];
@@ -275,6 +369,7 @@ void nxm_node_poll(nxm_node *n, int timeout_ms) {
         }
     }
     nxm_client_tick(&n->cli, now);
+    if (n->cfg.wg_enabled) nxm_wg_tick(&n->wg, now);
     unlock(&n->lock);
 }
 

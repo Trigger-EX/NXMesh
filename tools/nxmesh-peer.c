@@ -16,6 +16,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include "nxm_config.h"
 #include "nxm_node.h"
 
 static uint16_t GAME_PORT = 30000; /* --game-port: 12345 to reach SSBU's socket */
@@ -48,7 +49,13 @@ static void usage(void) {
             "  --drop PERMILLE     drop this share of tunnel packets (testing)\n"
             "  --players N         host: wait for this many nodes before starting (default 2)\n"
             "  --game-port N       UDP port of the fake game on every node (default 30000; SSBU uses 12345)\n"
-            "  --quiet             only print the final JSON summary\n");
+            "  --quiet             only print the final JSON summary\n"
+            "WireGuard prototype (all four of key, hub-key, endpoint, address turn it on):\n"
+            "  --wg-key B64        our private key (wg genkey)\n"
+            "  --wg-hub-key B64    the hub's public key\n"
+            "  --wg-endpoint H:P   the hub's UDP endpoint\n"
+            "  --wg-address A/N    our VPN address and network, e.g. 10.77.0.2/24\n"
+            "  --wg-keepalive SEC  persistent keepalive (default 25, 0 = off)\n");
 }
 
 int main(int argc, char **argv) {
@@ -60,6 +67,7 @@ int main(int argc, char **argv) {
     strcpy(cfg.lobby, "public");
     const char *mode = NULL, *name = "peer";
     int duration = 10, players = 2;
+    bool wg_seen = false;
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
         const char *v = i + 1 < argc ? argv[i + 1] : NULL;
@@ -83,6 +91,25 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--drop") && v) { cfg.test_drop_permille = (uint16_t)atoi(v); i++; }
         else if (!strcmp(a, "--force-relay")) cfg.force_relay = true;
         else if (!strcmp(a, "--quiet")) g_quiet = true;
+        else if (!strncmp(a, "--wg-", 5) && v) {
+            /* reuse the config file parser for the WireGuard keys */
+            char line[256];
+            snprintf(line, sizeof(line), "wg_%s=%s\n", !strcmp(a + 5, "key") ? "private_key"
+                                                        : !strcmp(a + 5, "hub-key") ? "hub_public_key" : a + 5, v);
+            nxm_user_cfg uc;
+            nxm_config_defaults(&uc);
+            uc.node.wg = cfg.wg;
+            memcpy(uc.node.wg_endpoint_host, cfg.wg_endpoint_host, sizeof(cfg.wg_endpoint_host));
+            uc.node.wg_endpoint_port = cfg.wg_endpoint_port;
+            if (!wg_seen) uc.node.wg.persistent_keepalive_s = 25;
+            nxm_config_parse(&uc, line, strlen(line));
+            cfg.wg = uc.node.wg;
+            memcpy(cfg.wg_endpoint_host, uc.node.wg_endpoint_host, sizeof(cfg.wg_endpoint_host));
+            cfg.wg_endpoint_port = uc.node.wg_endpoint_port;
+            cfg.wg_enabled = uc.node.wg_enabled;
+            wg_seen = true;
+            i++;
+        }
         else { usage(); return 2; }
     }
     if (!mode || !cfg.server_host[0]) { usage(); return 2; }
@@ -221,7 +248,16 @@ int main(int argc, char **argv) {
                (unsigned long long)st.peers[s].rx_recovered, st.peers[s].redundancy, (unsigned long long)st.peers[s].tx_relayed);
         first = false;
     }
-    printf("]}\n");
+    printf("]");
+    if (cfg.wg_enabled) {
+        const nxm_wg_stats *w = &g_node.wg.stats;
+        printf(", \"wg\": {\"handshakes\": %llu, \"handshake_ms\": %.2f, \"tx_packets\": %llu, \"tx_bytes\": %llu, "
+               "\"rx_packets\": %llu, \"rx_bytes\": %llu, \"bad_auth\": %llu, \"replay\": %llu, \"queued_drop\": %llu}",
+               (unsigned long long)w->handshakes_done, w->last_handshake_us / 1000.0, (unsigned long long)w->tx_packets,
+               (unsigned long long)w->tx_bytes, (unsigned long long)w->rx_packets, (unsigned long long)w->rx_bytes,
+               (unsigned long long)w->rx_bad_auth, (unsigned long long)w->rx_replay, (unsigned long long)w->tx_queued_drop);
+    }
+    printf("}\n");
     fflush(stdout);
 
     nxm_node_leave(&g_node);

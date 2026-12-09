@@ -17,6 +17,7 @@
 #define NXM_NODE_H
 
 #include "nxm/client.h"
+#include "nxm_wg.h"
 
 #ifdef __SWITCH__
 #include <switch.h>
@@ -43,6 +44,12 @@ typedef struct {
     uint32_t lan_ip;    /* our real LAN address, 0 if unknown */
     uint16_t bind_port; /* tunnel port, 0 = any */
     uint16_t test_drop_permille; /* test hook: drop this share of tunnel packets, both ways */
+    /* WireGuard prototype: carry everything inside one tunnel to a hub.
+     * server_host is then the room server's address inside the VPN. */
+    bool wg_enabled;
+    char wg_endpoint_host[128];
+    uint16_t wg_endpoint_port;
+    nxm_wg_cfg wg;
     void *user;
     void (*log)(void *user, const char *msg);
     /* called from the pump with the node locked: do not call back into the node */
@@ -69,6 +76,9 @@ typedef struct nxm_node {
     uint64_t drop_rng;
     nxm_proxy proxies[NXM_NODE_MAX_PROXIES];
     uint64_t dropped_oversize, proxy_errors;
+    nxm_wg wg;
+    nxm_addr wg_endpoint;
+    uint64_t wg_last_resolve_us;
     uint8_t rxbuf[NXM_MAX_PACKET + 64];
 } nxm_node;
 
