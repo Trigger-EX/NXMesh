@@ -1,0 +1,13 @@
+build/
+*.o
+*.d
+*.elf
+*.nso
+*.nsp
+*.npdm
+*.nro
+*.ovl
+*.nacp
+sysmodule/out/
+sysmodule/*/build/
+__pycache__/

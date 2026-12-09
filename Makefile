@@ -1,0 +1,40 @@
+# Portable parts of nxmesh: room server, Linux test peer, tests.
+# The Switch sysmodule has its own build under sysmodule/ (needs devkitA64).
+
+CC      ?= cc
+CFLAGS  ?= -O2 -g
+WARN    := -std=c99 -Wall -Wextra -Werror -pedantic -D_DEFAULT_SOURCE
+INC     := -Icore/include -Inode
+SAN     := -fsanitize=address,undefined -fno-sanitize-recover=undefined
+BUILD   := build
+
+CORE    := core/src/client.c core/src/server.c
+NODE    := node/nxm_node.c
+HEADERS := $(wildcard core/include/nxm/*.h node/*.h tests/*.h)
+
+all: $(BUILD)/nxmesh-server $(BUILD)/nxmesh-peer
+
+$(BUILD):
+	@mkdir -p $(BUILD)
+
+$(BUILD)/nxmesh-server: server/main.c core/src/server.c $(HEADERS) | $(BUILD)
+	$(CC) $(CFLAGS) $(WARN) $(INC) -o $@ server/main.c core/src/server.c
+
+$(BUILD)/nxmesh-peer: tools/nxmesh-peer.c $(CORE) $(NODE) $(HEADERS) | $(BUILD)
+	$(CC) $(CFLAGS) $(WARN) $(INC) -o $@ tools/nxmesh-peer.c core/src/client.c $(NODE) -lpthread
+
+$(BUILD)/sim_test: tests/sim_test.c tests/sim.c $(CORE) $(HEADERS) | $(BUILD)
+	$(CC) -O1 -g $(WARN) $(SAN) $(INC) -o $@ tests/sim_test.c tests/sim.c $(CORE)
+
+test-sim: $(BUILD)/sim_test
+	$(BUILD)/sim_test
+
+test-e2e: all
+	python3 tests/e2e_test.py
+
+test: test-sim test-e2e
+
+clean:
+	rm -rf $(BUILD)
+
+.PHONY: all test test-sim test-e2e clean
