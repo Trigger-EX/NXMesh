@@ -15,6 +15,7 @@ import time
 import traceback
 
 from . import protocol as P
+from . import ldn as ldn_mod
 from . import trace as trace_mod
 from .client import NxdbgError, connect
 from .transport import TransportError
@@ -40,6 +41,14 @@ to the system menu.
 Debugging nxmesh: nxmesh_status shows config, per-peer path/RTT/loss and the
 log tail; nxmesh_trace analyses which socket calls the game made and whether
 nxmesh rewrote them (set trace=yes with nxmesh_config and reboot first).
+
+Learning how the game's real local wireless works: set mode=observe and
+trace=yes, reboot, open the game's local wireless mode. The console then uses
+its real radio, while ldn_trace shows every ldn:u call the game made with the
+decoded network config, advertise data and NetworkInfo, and nxmesh_trace shows
+its real socket traffic (ports, rates, sizes, broadcast, first payload bytes).
+ldn_monitor reads the system's own LDN state at any time. Repeat with
+mode=internet to compare what nxmesh answers.
 Atmosphère crash reports are under sdmc:/atmosphere/crash_reports and
 sdmc:/atmosphere/fatal_errors.
 
@@ -227,7 +236,8 @@ def _parse_ini(textv):
 
 
 @tool("nxmesh_config",
-      "Show sdmc:/config/nxmesh/config.ini, or change keys in it. Keys: mode (internet|lan), server (host:port), "
+      "Show sdmc:/config/nxmesh/config.ini, or change keys in it. Keys: mode (internet|lan|observe; observe = real "
+      "radio, every call recorded), server (host:port), "
       "lobby, redundancy (auto|0-3), force_relay, log, trace (yes|no). Changes take effect after reboot_console.",
       {"set": {"type": "object", "additionalProperties": {"type": "string"},
                "description": "keys to set, e.g. {\"trace\": \"yes\", \"log\": \"yes\"}; empty string removes a key"}})
@@ -283,7 +293,8 @@ def t_status(args):
 
 @tool("nxmesh_trace",
       "Analyse sdmc:/nxmesh-trace.log: which socket calls the game made, which nxmesh rewrote, failures, and "
-      "what that says about the known unknowns (loopback delivery, SendMMsg, TCP). Needs trace=yes.",
+      "what that says about the known unknowns (loopback delivery, SendMMsg, TCP), plus a traffic profile "
+      "(destinations, rates, sizes, broadcast, socket options, first payload bytes). Needs trace=yes.",
       {"analyze": {"type": "boolean", "default": True},
        "tail_lines": {"type": "integer", "default": 40, "description": "raw lines to include"}})
 def t_trace(args):
@@ -298,6 +309,31 @@ def t_trace(args):
     if n > 0:
         out.append("== last %d trace lines ==\n%s" % (n, "\n".join(raw.splitlines()[-n:])))
     return [text("\n\n".join(out))]
+
+
+@tool("ldn_trace",
+      "Decode sdmc:/nxmesh-ldn.log: every ldn:u (local wireless) call the game made, in order, with results and "
+      "decoded structures (local communication id, scene id, node limits, versions, security mode, advertise data, "
+      "the NetworkInfo answered, per-node addresses). With mode=observe these are the real radio's answers. "
+      "Needs trace=yes.",
+      {"max_lines": {"type": "integer", "default": 120, "description": "timeline lines to include"},
+       "json": {"type": "boolean", "default": False, "description": "return every record fully decoded as JSON"}})
+def t_ldn_trace(args):
+    raw = _read_text(ldn_mod.LDN_LOG_PATH, 4 << 20)
+    if raw is None:
+        return [text("%s does not exist: set trace=yes (and mode=observe for the real radio) with nxmesh_config, "
+                     "reboot, and open the game's local wireless mode." % ldn_mod.LDN_LOG_PATH)]
+    if args.get("json"):
+        mode, records = ldn_mod.parse_log(raw)
+        return [text(json.dumps({"mode": mode, "records": records}, indent=1))]
+    return [text(ldn_mod.summarize(raw, int(args.get("max_lines", 120))))]
+
+
+@tool("ldn_monitor",
+      "The console's own local wireless state right now, read through the system's ldn:m monitor (independent of "
+      "the game and of nxmesh): state, own address, and the current network if there is one.")
+def t_ldn_monitor(args):
+    return [text(json.dumps(client().ldn_monitor(), indent=1))]
 
 
 @tool("reboot_console",

@@ -26,6 +26,9 @@ namespace ams::mitm::bsd::trace {
         Kind_Forwarded,      /* forwarded by us, address unchanged; has a result */
     };
 
+    /* Payload bytes kept from each packet the game sends. */
+    constexpr size_t HeadSize = 16;
+
     struct Event {
         u16 cmd;
         Kind kind;
@@ -36,9 +39,20 @@ namespace ams::mitm::bsd::trace {
         s32 err = 0;
         u32 ip = 0, ip2 = 0;  /* host order: address seen, address sent on */
         u16 port = 0, port2 = 0;
+        s32 opt = 0, optval = 0;  /* setsockopt: option name and first 4 bytes of the value */
+        u8 head_len = 0;          /* sends: first bytes of the payload */
+        u8 head[HeadSize] = {};
     };
 
     void Record(const Event &ev);
+
+    inline void SetHead(Event &ev, const void *data, size_t size) {
+        if (data == nullptr) {
+            return;
+        }
+        ev.head_len = static_cast<u8>(std::min(size, HeadSize));
+        std::memcpy(ev.head, data, ev.head_len);
+    }
 
     /* Fill an event's address fields from a sockaddr_in (host order). */
     inline void SetAddr(Event &ev, const struct sockaddr_in &sa) {

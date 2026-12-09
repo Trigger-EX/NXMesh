@@ -63,6 +63,10 @@ class FakeConsole:
         self.pad_log = []  # (buttons, lx, ly, rx, ry, ms) as received
         self.pad_attached = False
         self.reboots = 0
+        # LDN_MONITOR answer: idle console (ldn:m state None, not in a network).
+        # Tests replace it with a built NetworkInfo.
+        idle_rc = 0xCB | (32 << 9)
+        self.ldn_monitor = struct.pack("<IIIIII", 0, 0, idle_rc, idle_rc, 0, 0) + bytes(0x480)
         fake = self
 
         class Handler(socketserver.BaseRequestHandler):
@@ -204,6 +208,8 @@ class FakeConsole:
         if cmd == P.CMD_MKDIR:
             os.makedirs(self._local(p), exist_ok=True)
             return b""
+        if cmd == P.CMD_LDN_MONITOR:
+            return self.ldn_monitor
         if cmd == P.CMD_REBOOT:
             self.reboots += 1
             return b""

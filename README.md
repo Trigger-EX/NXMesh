@@ -69,7 +69,7 @@ make
    ; redundancy = auto     (auto, or 0-3 copies of earlier packets)
    ; force_relay = no      (yes: always go through the server)
    ; log = no              (yes: write sdmc:/nxmesh.log)
-   ; trace = no            (yes: record the game's socket calls, see below)
+   ; trace = no            (yes: record the game's ldn:u and socket calls, see below)
    ```
 
    Players only see rooms from others using the same `lobby` text.
@@ -154,7 +154,13 @@ writes per-peer stats (path, RTT, loss) to `sdmc:/nxmesh-stats.txt`. Between
 them they answer the first and third questions above. The
 [nxdbg](tools/nxdbg/README.md) USB bridge reads and analyses both, and lets an
 agent run the whole loop: change the config, reboot, open local wireless,
-read the results.
+read the results. The game's local wireless calls (`ldn:u`) and what was
+answered go to `sdmc:/nxmesh-ldn.log`.
+
+To see how a game's **real** local wireless works, set `mode = observe` with
+`trace = yes`. The console then uses its own radio as if nxmesh were not
+installed, while both logs record everything the game asks for and sends. See
+[observe mode](tools/nxdbg/README.md#observe-mode-watch-the-real-local-wireless-path).
 
 ## Related projects
 

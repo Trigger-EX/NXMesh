@@ -485,6 +485,34 @@ static bool cmd_reboot(void) {
     return true;
 }
 
+static nxdbg_ldn_monitor g_ldn_monitor;
+
+static bool cmd_ldn_monitor(void) {
+    _Static_assert(sizeof(LdnNetworkInfo) == sizeof(g_ldn_monitor.network_info), "LdnNetworkInfo size");
+    nxdbg_ldn_monitor *m = &g_ldn_monitor;
+    memset(m, 0, sizeof(*m));
+    Result rc = ldnmInitialize();
+    if (R_FAILED(rc)) {
+        return reply(rc, NULL, 0);
+    }
+    LdnState state = LdnState_None;
+    m->state_result = ldnmGetState(&state);
+    m->state = R_SUCCEEDED(m->state_result) ? (u32)state : 0;
+    LdnIpv4Address addr = {0};
+    LdnSubnetMask mask = {0};
+    m->ipv4_result = ldnmGetIpv4Address(&addr, &mask);
+    if (R_SUCCEEDED(m->ipv4_result)) {
+        m->ipv4 = addr.addr;
+        m->netmask = mask.mask;
+    }
+    m->info_result = ldnmGetNetworkInfo((LdnNetworkInfo *)m->network_info);
+    if (R_FAILED(m->info_result)) {
+        memset(m->network_info, 0, sizeof(m->network_info));
+    }
+    ldnmExit();
+    return reply(0, m, sizeof(*m));
+}
+
 static bool dispatch(const nxdbg_header *h, const u8 *p) {
     switch (h->cmd) {
         case NXDBG_CMD_PING:
@@ -520,6 +548,8 @@ static bool dispatch(const nxdbg_header *h, const u8 *p) {
             return cmd_file_stat(p, h->len);
         case NXDBG_CMD_REBOOT:
             return cmd_reboot();
+        case NXDBG_CMD_LDN_MONITOR:
+            return cmd_ldn_monitor();
         default:
             return reply(NXDBG_ERR_UNKNOWN_CMD, NULL, 0);
     }

@@ -57,6 +57,10 @@ def main(argv=None):
     sub.add_parser("status", help="nxmesh config, stats and log tail")
     p = sub.add_parser("trace", help="analyse sdmc:/nxmesh-trace.log")
     p.add_argument("--lines", type=int, default=40)
+    p = sub.add_parser("ldn", help="decode sdmc:/nxmesh-ldn.log (ldn:u calls; trace=yes)")
+    p.add_argument("--lines", type=int, default=120)
+    p.add_argument("--json", action="store_true", help="every record fully decoded")
+    sub.add_parser("ldn-monitor", help="the console's own LDN state via ldn:m")
     p = sub.add_parser("config", help="show or set nxmesh config keys: config trace=yes log=yes")
     p.add_argument("settings", nargs="*")
     sub.add_parser("mcp", help="run the MCP server on stdio")
@@ -87,12 +91,16 @@ def main(argv=None):
             return _tool_text("nxmesh_status", {})
         if a.cmd == "trace":
             return _tool_text("nxmesh_trace", {"tail_lines": a.lines})
+        if a.cmd == "ldn":
+            return _tool_text("ldn_trace", {"max_lines": a.lines, "json": a.json})
         if a.cmd == "config":
             sets = dict(s.split("=", 1) for s in a.settings)
             return _tool_text("nxmesh_config", {"set": sets})
 
         c = connect()
-        if a.cmd == "info":
+        if a.cmd == "ldn-monitor":
+            print(json.dumps(c.ldn_monitor(), indent=2))
+        elif a.cmd == "info":
             print(json.dumps(c.info(), indent=2))
         elif a.cmd == "ping":
             t0 = time.time()

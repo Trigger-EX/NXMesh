@@ -22,7 +22,7 @@
 
 #define NXDBG_MAGIC_REQ  0x4244584Eu /* "NXDB" */
 #define NXDBG_MAGIC_RESP 0x5244584Eu /* "NXDR" */
-#define NXDBG_VERSION    1
+#define NXDBG_VERSION    2 /* 2: LDN_MONITOR */
 #define NXDBG_MAX_REQUEST (256u << 10) /* largest request payload accepted */
 
 typedef struct {
@@ -69,7 +69,22 @@ enum {
 
     /* Reboot the console. The response is sent first. */
     NXDBG_CMD_REBOOT = 0x40,
+
+    /* The console's own local wireless state, read through ldn:m (the
+     * system's monitor view, independent of any game and of ldn_mitm).
+     * response: nxdbg_ldn_monitor. */
+    NXDBG_CMD_LDN_MONITOR = 0x50,
 };
+
+typedef struct {
+    uint32_t state;           /* LdnState; 0 when state_result != 0 */
+    uint32_t state_result;    /* Result of GetState */
+    uint32_t info_result;     /* Result of GetNetworkInfo (fails unless in a network) */
+    uint32_t ipv4_result;     /* Result of GetIpv4Address */
+    uint32_t ipv4;            /* host order */
+    uint32_t netmask;
+    uint8_t network_info[0x480]; /* LdnNetworkInfo, zeros if info_result != 0 */
+} __attribute__((packed)) nxdbg_ldn_monitor;
 
 typedef struct {
     uint64_t buttons; /* HidNpadButton bits; HOME = bit 18, Capture = bit 19 */

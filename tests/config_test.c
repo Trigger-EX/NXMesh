@@ -24,7 +24,11 @@ int main(void) {
     parse(&c, "mode=internet\n"); /* no server: stay in LAN mode */
     CHECK(!c.internet);
     parse(&c, "mode=lan\nserver=x.y\n");
-    CHECK(!c.internet);
+    CHECK(!c.internet && !c.observe);
+    parse(&c, "mode = Observe\nserver=x.y\ntrace=yes\n"); /* real radio, recorded */
+    CHECK(c.observe && !c.internet && c.trace);
+    parse(&c, "mode=observe\nmode=internet\nserver=x.y\n"); /* last mode wins */
+    CHECK(!c.observe && c.internet);
     parse(&c, "server=a:99999\nredundancy=9\nlobby=0123456789012345678901234567890123456789\nnonsense\n=\nmode");
     CHECK(c.node.server_port == NXM_DEFAULT_PORT && c.node.redundancy == NXM_REDUNDANCY_AUTO && strlen(c.node.lobby) == NXM_LOBBY_SIZE - 1);
     char big[4096];

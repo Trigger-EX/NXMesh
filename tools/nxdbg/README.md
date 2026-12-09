@@ -27,6 +27,15 @@ What it can do:
   turns the trace into findings, for example "sendto to a virtual address was
   not translated", "translated sendto failed with errno N", or "UDP sockets were
   created but never used with a call we can see (SendMMsg?)".
+- **ldn trace**: with `trace = yes`, every local wireless (`ldn:u`) call the
+  game makes is recorded with its result and the structures that went in and
+  out. `ldn_trace` decodes them, for example the local communication ID, scene
+  ID, node limit, versions, security mode, advertise data and the
+  `NetworkInfo` each node saw.
+- **Observe mode**: `mode = observe` leaves local wireless to the console's
+  real radio and records it all. See [below](#observe-mode-watch-the-real-local-wireless-path).
+- **LDN monitor**: the system's own view of local wireless through `ldn:m`,
+  at any time, in any mode.
 - **Reboot**, then wait for the console to come back.
 
 nxdbg does not read or write the game's memory, and it does not change anything
@@ -89,13 +98,19 @@ claude mcp add nxdbg --env PYTHONPATH=$PWD/tools/nxdbg -- python3 -m nxdbg.mcp_s
 Claude gets these tools: `switch_info`, `screenshot`, `press_buttons`,
 `input_sequence`, `release_controller`, `list_directory`, `read_file`,
 `download_file`, `write_file`, `delete_file`, `nxmesh_config`, `nxmesh_status`,
-`nxmesh_trace` and `reboot_console`. The input tools return a screenshot after
-acting, so each step shows its result.
+`nxmesh_trace`, `ldn_trace`, `ldn_monitor` and `reboot_console`. The input
+tools return a screenshot after acting, so each step shows its result.
 
 A useful first request:
 
 > Use nxdbg to enable nxmesh logging and tracing, reboot, open Smash → Local
 > Wireless, and tell me what the trace says about the known unknowns.
+
+Or, to learn what the real thing does first:
+
+> Use nxdbg to set mode=observe and trace=yes, reboot, create an arena in
+> Smash → Local Wireless, then summarise ldn_trace and the traffic profile
+> from nxmesh_trace.
 
 ## CLI
 
@@ -110,7 +125,9 @@ nxdbg tail sdmc:/nxmesh.log -n 100
 nxdbg config mode=internet log=yes trace=yes
 nxdbg reboot
 nxdbg status                     # config + live stats + log tail
-nxdbg trace                      # analysed socket trace
+nxdbg trace                      # analysed socket trace + traffic profile
+nxdbg ldn                        # decoded ldn:u calls (--json for everything)
+nxdbg ldn-monitor                # the system's own LDN state (ldn:m)
 ```
 
 ### Input scripts
@@ -130,6 +147,51 @@ ZL+A ls=0:-1 80  # buttons and stick together
 Two steps with the same buttons back to back merge into one long hold. To press
 a button twice, put a `wait` between the presses. Games read input about once
 every 16 ms, so hold each press for at least 50 ms.
+
+## Observe mode: watch the real local wireless path
+
+nxmesh imitates the console's local wireless service. To imitate it well, it
+helps to see exactly what a game asks of the real one and what it gets back.
+With this in `config/nxmesh/config.ini`:
+
+```ini
+mode = observe
+trace = yes
+```
+
+after a reboot, the sysmodule:
+
+- **hands `ldn:u` to the real service.** The game gets its own session with the
+  console's LDN service, as without nxmesh. The sysmodule forwards each call
+  unchanged and records the call, the result and the structures. The game's
+  process ID is passed on with Atmosphère's mitm PID override, so the real
+  service sees the game, not the sysmodule. The game's
+  `CreateClientProcessMonitor` call also goes straight to the real service.
+- **watches `bsd:u` for games.** Nothing is rewritten, but every socket call
+  is recorded: `socket`, `bind`, `setsockopt` (broadcast, buffer sizes,
+  multicast), `sendto`/`send` with the first 16 bytes of each packet, and
+  `recvfrom` with the real source, the received length and its first bytes.
+  `nxmesh_trace` turns that into a traffic profile: destinations, packets per
+  second, sizes, broadcast, and the bytes every packet starts with.
+
+The ldn trace is also written in `lan` and `internet` mode, so a run in
+observe mode and a run through nxmesh can be compared call by call.
+
+Notes:
+
+- Observe mode uses the real radio, so it only finds consoles in the same room.
+  One console is enough to see how a game creates a network, advertises it and
+  sets up its sockets. A second console shows scanning and joining.
+- Polled calls (`GetState`, `GetNetworkInfo`, ...) are recorded only when their
+  answer changes.
+- The log holds the game's LDN passphrase from `CreateNetwork`/`Connect`, in
+  hex. It is the game's fixed key for its local sessions, not a user secret,
+  but keep that in mind before sharing a log.
+- The system-only calls `ScanPrivate`, `CreateNetworkPrivate` and
+  `ConnectPrivate` are not forwarded. Games use the public ones.
+- Recording happens in memory on the IPC threads. The bsd trace writer thread
+  writes it to the SD card every 250 ms. If a burst overflows the 32-record
+  ldn buffer, the log says how many records were dropped.
 
 ## Without hardware
 
@@ -154,8 +216,11 @@ writes are sent in pieces. File reads stream up to 16 MiB.
 
 ## Status
 
-The PC side is tested against the fake console. The sysmodule builds with the
-same devkitA64 container as CI, but has not run on a console yet. If
+The PC side is tested against the fake console. The `ldn:u` structure decoders
+are checked against libnx's `ldn.h` offsets. The sysmodule builds with the same
+devkitA64 container as CI, but has not run on a console yet. Observe mode in
+particular depends on forwarding `ldn:u` the way libnx calls it. If a forwarded
+call fails, its result code is in `nxdbg ldn`. If
 `nxdbg info` cannot find the device, check the cable (some carry power only)
 and look for another program holding the USB port. If the virtual controller
 does not appear in a game, try the controller screen ("Change Grip/Order").

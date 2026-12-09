@@ -28,7 +28,7 @@ namespace ams::mitm::bsd {
 
             static bool ShouldMitm(const sm::MitmProcessInfo &client_info) {
                 /* Games only. System modules and applets keep a direct line. */
-                return ldn::NxMeshConfig::InternetEnabled() && ncm::IsApplicationId(client_info.program_id);
+                return ldn::NxMeshConfig::BsdMitmEnabled() && ncm::IsApplicationId(client_info.program_id);
             }
         public:
             /* Trace-only: observed and forwarded untouched. */
@@ -37,6 +37,7 @@ namespace ams::mitm::bsd {
             Result Recv(sf::Out<s32> out_ret, sf::Out<s32> out_errno, s32 fd, s32 flags, const sf::OutAutoSelectBuffer &data);
             Result Send(sf::Out<s32> out_ret, sf::Out<s32> out_errno, s32 fd, s32 flags, const sf::InAutoSelectBuffer &data);
             Result Close(sf::Out<s32> out_ret, sf::Out<s32> out_errno, s32 fd);
+            Result SetSockOpt(sf::Out<s32> out_ret, sf::Out<s32> out_errno, s32 fd, s32 level, s32 optname, const sf::InAutoSelectBuffer &optval);
 
             Result RecvFrom(sf::Out<s32> out_ret, sf::Out<s32> out_errno, sf::Out<u32> out_addrlen, s32 fd, s32 flags, const sf::OutAutoSelectBuffer &data, const sf::OutAutoSelectBuffer &addr);
             Result SendTo(sf::Out<s32> out_ret, sf::Out<s32> out_errno, s32 fd, s32 flags, const sf::InAutoSelectBuffer &data, const sf::InAutoSelectBuffer &addr);

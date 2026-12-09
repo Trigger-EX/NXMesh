@@ -148,6 +148,11 @@ class Client:
     def reboot(self):
         self.call(P.CMD_REBOOT)
 
+    def ldn_monitor(self):
+        """The console's own local wireless state via ldn:m (see ldn.decode_monitor)."""
+        from .ldn import decode_monitor
+        return decode_monitor(self.call(P.CMD_LDN_MONITOR))
+
     def download(self, path, local_path):
         with open(local_path, "wb") as f:
             f.write(self.read(path))

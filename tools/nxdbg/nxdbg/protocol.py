@@ -5,7 +5,7 @@ import struct
 
 MAGIC_REQ = 0x4244584E  # "NXDB"
 MAGIC_RESP = 0x5244584E  # "NXDR"
-VERSION = 1
+VERSION = 2  # 2: LDN_MONITOR
 MAX_REQUEST = 256 << 10
 
 HEADER = struct.Struct("<IHHIII")  # magic, cmd, flags, seq, result, len
@@ -25,6 +25,7 @@ CMD_FILE_DELETE = 0x33
 CMD_MKDIR = 0x34
 CMD_FILE_STAT = 0x35
 CMD_REBOOT = 0x40
+CMD_LDN_MONITOR = 0x50
 
 
 def nxdbg_result(desc):
