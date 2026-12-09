@@ -11,3 +11,6 @@ build/
 sysmodule/out/
 sysmodule/*/build/
 __pycache__/
+*.pfs0
+*.lst
+*.map
