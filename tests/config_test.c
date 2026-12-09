@@ -13,9 +13,9 @@ static void parse(nxm_user_cfg *c, const char *s) {
 int main(void) {
     nxm_user_cfg c;
     parse(&c, "");
-    CHECK(!c.internet && !c.log && c.node.redundancy == NXM_REDUNDANCY_AUTO && !strcmp(c.node.lobby, "public"));
-    parse(&c, "[nxmesh]\r\nmode = internet\r\nserver = play.example.org:7777\r\nlobby = friends \r\nredundancy=2\nlog=1\nforce_relay = yes\n");
-    CHECK(c.internet && c.log && c.node.force_relay);
+    CHECK(!c.internet && !c.log && !c.trace && c.node.redundancy == NXM_REDUNDANCY_AUTO && !strcmp(c.node.lobby, "public"));
+    parse(&c, "[nxmesh]\r\nmode = internet\r\nserver = play.example.org:7777\r\nlobby = friends \r\nredundancy=2\nlog=1\nforce_relay = yes\ntrace = on\n");
+    CHECK(c.internet && c.log && c.trace && c.node.force_relay);
     CHECK(!strcmp(c.node.server_host, "play.example.org") && c.node.server_port == 7777);
     CHECK(!strcmp(c.node.lobby, "friends") && c.node.redundancy == 2);
     parse(&c, "; comment\n# another\nMODE=Internet\nSERVER=10.0.0.5\nredundancy = auto");

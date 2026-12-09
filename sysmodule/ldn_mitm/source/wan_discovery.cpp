@@ -562,4 +562,28 @@ namespace ams::mitm::ldn {
         return 0;
     }
 
+    size_t FormatNodeStats(char *buf, size_t size) {
+        NodeRef node;
+        if (!node) {
+            return util::TSNPrintf(buf, size, "node none (no internet-mode LDN session)\n");
+        }
+        nxm_stats st;
+        nxm_node_stats(node.get(), std::addressof(st));
+        size_t n = util::TSNPrintf(buf, size, "node conn %u in_room %d my_slot %d server_rtt_us %u\n",
+                                   st.conn, st.in_room ? 1 : 0, st.my_slot, st.server_rtt_us);
+        for (int i = 0; i < NXM_MAX_NODES && n < size; i++) {
+            const auto &p = st.peers[i];
+            if (!p.present) {
+                continue;
+            }
+            n += util::TSNPrintf(buf + n, size - n,
+                                 "peer %d path %s rtt_us %u loss_permille %u residual_permille %u peer_loss_permille %u redundancy %u "
+                                 "tx %" PRIu64 " rx %" PRIu64 " recovered %" PRIu64 " relayed %" PRIu64 "\n",
+                                 i, p.path == NXM_PATH_DIRECT ? (p.cand == NXM_CAND_LAN ? "direct-lan" : "direct") : (p.path == NXM_PATH_RELAY ? "relay" : "none"),
+                                 p.rtt_us, p.loss_permille, p.residual_permille, p.peer_loss_permille, p.redundancy,
+                                 p.tx_frames, p.rx_frames, p.rx_recovered, p.tx_relayed);
+        }
+        return std::min(n, size);
+    }
+
 }

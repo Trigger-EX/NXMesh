@@ -15,9 +15,15 @@ Atmosphère consoles, with a transport that hides packet loss and avoids relays.
 7. [open] Hardware test on two consoles; read `sdmc:/nxmesh.log`.
 8. [open] `SendMMsg`/`RecvMMsg` translation if a game needs it.
 9. [open] Overlay page showing path (direct/relay), RTT and loss.
+10. [done, unverified on hardware] Bring-up tooling: `trace = yes` socket-call
+    trace and stats file in the bsd:u mitm (`bsd_trace.*`), and the nxdbg USB
+    debug bridge (`sysmodule/nxdbg`, `tools/nxdbg`) with an MCP server, so
+    step 7 can be driven by an agent at the console.
 
 ## Verification
 
 - `make test` on a PC: simulator + real-socket end-to-end.
 - `make -C sysmodule` with devkitA64: sysmodule builds and packs `out/sd`.
 - On hardware: two consoles, same `server` and `lobby`, SSBU local wireless.
+  With nxdbg on each console: `nxdbg config log=yes trace=yes`, `nxdbg reboot`,
+  start the session, then `nxdbg trace` and `nxdbg status`.

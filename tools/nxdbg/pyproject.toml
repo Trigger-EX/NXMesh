@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nxdbg"
+version = "1.0.0"
+description = "USB debug bridge for a Switch running the nxdbg sysmodule: input, screenshots, SD files, nxmesh traces; CLI and MCP server"
+requires-python = ">=3.9"
+dependencies = ["pyusb>=1.2"]
+license = { text = "GPL-2.0" }
+
+[project.scripts]
+nxdbg = "nxdbg.cli:main"
+nxdbg-mcp = "nxdbg.mcp_server:main"
+
+[tool.setuptools]
+packages = ["nxdbg"]

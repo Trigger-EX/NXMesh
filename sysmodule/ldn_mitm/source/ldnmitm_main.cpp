@@ -33,6 +33,7 @@ extern "C" {
 
 #include "ldnmitm_service.hpp"
 #include "bsd_mitm_service.hpp"
+#include "bsd_trace.hpp"
 #include "nxmesh_config.hpp"
 
 namespace ams {
@@ -271,6 +272,8 @@ namespace ams {
         if (mitm::ldn::NxMeshConfig::InternetEnabled()) {
             constexpr sm::ServiceName BsdServiceName = sm::ServiceName::Encode("bsd:u");
             R_ABORT_UNLESS((mitm::g_server_manager.RegisterMitmServer<mitm::bsd::BsdMitmService>(mitm::PortIndex_Bsd, BsdServiceName)));
+            /* Only meaningful with the bsd:u mitm in place. */
+            mitm::bsd::trace::Start();
         }
         LogFormat("registered");
 

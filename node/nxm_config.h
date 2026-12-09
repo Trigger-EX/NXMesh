@@ -11,6 +11,7 @@ extern "C" {
 typedef struct {
     bool internet; /* false: behave exactly like stock ldn_mitm (LAN play) */
     bool log;
+    bool trace; /* record game socket calls to sdmc:/nxmesh-trace.log (debugging) */
     nxm_node_cfg node;
 } nxm_user_cfg;
 

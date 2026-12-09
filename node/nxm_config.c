@@ -53,6 +53,8 @@ static void set(nxm_user_cfg *cfg, const char *k, size_t klen, const char *v, bo
         cfg->node.force_relay = truthy(v);
     } else if (key_is(k, klen, "log")) {
         cfg->log = truthy(v);
+    } else if (key_is(k, klen, "trace")) {
+        cfg->trace = truthy(v);
     }
 }
 
