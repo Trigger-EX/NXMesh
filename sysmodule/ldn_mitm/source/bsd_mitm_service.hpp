@@ -1,0 +1,43 @@
+/*
+ * bsd:u mitm - the socket half of nxmesh.
+ *
+ * A game in "local wireless" mode sends UDP straight to the addresses it found
+ * in the LDN NetworkInfo. With nxmesh those are virtual (10.13.0.x) and exist
+ * on no real network, so this service rewrites them on the way through:
+ *
+ *   sendto/connect to 10.13.0.N:port  ->  127.0.0.1:<proxy socket for that peer>
+ *   recvfrom/getpeername from a proxy ->  10.13.0.N:port
+ *   bind to our own virtual address   ->  INADDR_ANY
+ *
+ * It keeps no per-socket state: translation depends only on the address, so a
+ * missed close() or a crashed game cannot leave anything stale behind.
+ * Anything that is not a virtual address is forwarded untouched, and the
+ * service is only installed at all when internet mode is configured.
+ */
+#pragma once
+#include <stratosphere.hpp>
+#include "interfaces/ibsd_mitm.hpp"
+#include "nxmesh_config.hpp"
+
+namespace ams::mitm::bsd {
+
+    class BsdMitmService : public sf::MitmServiceImplBase {
+        public:
+            using MitmServiceImplBase::MitmServiceImplBase;
+
+            static bool ShouldMitm(const sm::MitmProcessInfo &client_info) {
+                /* Games only. System modules and applets keep a direct line. */
+                return ldn::NxMeshConfig::InternetEnabled() && ncm::IsApplicationId(client_info.program_id);
+            }
+        public:
+            Result RecvFrom(sf::Out<s32> out_ret, sf::Out<s32> out_errno, sf::Out<u32> out_addrlen, s32 fd, s32 flags, const sf::OutAutoSelectBuffer &data, const sf::OutAutoSelectBuffer &addr);
+            Result SendTo(sf::Out<s32> out_ret, sf::Out<s32> out_errno, s32 fd, s32 flags, const sf::InAutoSelectBuffer &data, const sf::InAutoSelectBuffer &addr);
+            Result Bind(sf::Out<s32> out_ret, sf::Out<s32> out_errno, s32 fd, const sf::InAutoSelectBuffer &addr);
+            Result Connect(sf::Out<s32> out_ret, sf::Out<s32> out_errno, s32 fd, const sf::InAutoSelectBuffer &addr);
+            Result GetPeerName(sf::Out<s32> out_ret, sf::Out<s32> out_errno, sf::Out<u32> out_addrlen, s32 fd, const sf::OutAutoSelectBuffer &addr);
+        private:
+            Result ForwardWithAddress(u32 cmd_id, sf::Out<s32> out_ret, sf::Out<s32> out_errno, s32 fd, const struct sockaddr_in &sa, size_t addr_size);
+    };
+    static_assert(ams::mitm::bsd::IsIBsdMitmInterface<BsdMitmService>);
+
+}
