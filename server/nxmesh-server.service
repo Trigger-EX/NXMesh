@@ -1,0 +1,19 @@
+# systemd unit for nxmesh-server. Edit User and the two paths, then:
+#   sudo cp server/nxmesh-server.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now nxmesh-server
+# Logs: journalctl -u nxmesh-server -f
+[Unit]
+Description=nxmesh room server (Switch local wireless over the internet)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=pi
+WorkingDirectory=/home/pi/nxmesh
+ExecStart=/home/pi/nxmesh/build/nxmesh-server --port 11453 --verbose
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
