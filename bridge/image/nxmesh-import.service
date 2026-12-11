@@ -1,0 +1,11 @@
+[Unit]
+Description=nxmesh: take bridge settings and keys from the boot partition
+Before=nxmesh-bridge.service
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/nxmesh-bridge/nxmesh-import.sh
+
+[Install]
+WantedBy=multi-user.target
