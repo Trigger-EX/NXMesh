@@ -10,7 +10,7 @@
  */
 #include <stdint.h>
 #include "x25519.h"
-#include "../../wg_crypto.h"
+#include "../wg_crypto.h"
 //#include "strobe.h"
 //#include "strobe_config.h"
 // STROBE header replacement

@@ -4,6 +4,10 @@
  */
 #include <arpa/inet.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <sys/random.h>
+#include <sys/stat.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <signal.h>
@@ -46,6 +50,75 @@ static void do_send(void *user, nxm_addr to, const uint8_t *data, size_t len) {
     sendto(g_fd, data, len, 0, (struct sockaddr *)&sa, sizeof(sa));
 }
 
+static void rand_bytes(void *user, uint8_t *out, size_t len) {
+    (void)user;
+    while (len) {
+        ssize_t r = getrandom(out, len, 0);
+        if (r <= 0) continue;
+        out += r;
+        len -= (size_t)r;
+    }
+}
+
+static void tai64n(void *user, uint8_t out[12]) {
+    (void)user;
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    uint64_t sec = 0x400000000000000aull + (uint64_t)ts.tv_sec;
+    for (int i = 0; i < 8; i++) out[i] = (uint8_t)(sec >> (56 - 8 * i));
+    for (int i = 0; i < 4; i++) out[8 + i] = (uint8_t)((uint32_t)ts.tv_nsec >> (24 - 8 * i));
+}
+
+/* server.key next to the binary, unless --key says otherwise */
+static void default_key_path(char *out, size_t size) {
+    char exe[PATH_MAX];
+    ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+    if (n > 0) {
+        exe[n] = 0;
+        char *slash = strrchr(exe, '/');
+        if (slash && (size_t)(slash - exe) + sizeof("/server.key") <= size) {
+            memcpy(out, exe, (size_t)(slash - exe));
+            memcpy(out + (slash - exe), "/server.key", sizeof("/server.key"));
+            return;
+        }
+    }
+    snprintf(out, size, "server.key");
+}
+
+/* Load the private key, or make one. 0 on success. */
+static int load_or_create_key(const char *path, uint8_t key[32], bool *created) {
+    *created = false;
+    FILE *f = fopen(path, "r");
+    if (f) {
+        char text[128] = {0};
+        size_t n = fread(text, 1, sizeof(text) - 1, f);
+        fclose(f);
+        while (n && (text[n - 1] == '\n' || text[n - 1] == '\r' || text[n - 1] == ' ')) text[--n] = 0;
+        if (nxm_ns_key_from_base64(key, text) != 0) {
+            fprintf(stderr, "%s: not a key (expected 44 characters of base64)\n", path);
+            return -1;
+        }
+        struct stat st;
+        if (stat(path, &st) == 0 && (st.st_mode & 077))
+            fprintf(stderr, "warning: %s is readable by other users; chmod 600 it\n", path);
+        return 0;
+    }
+    if (errno != ENOENT) { perror(path); return -1; }
+    rand_bytes(NULL, key, 32);
+    nxm_ns_clamp(key);
+    char b64[45];
+    nxm_ns_key_to_base64(b64, key);
+    int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    if (fd < 0) { perror(path); return -1; }
+    size_t len = strlen(b64);
+    b64[len] = '\n';
+    bool ok = write(fd, b64, len + 1) == (ssize_t)(len + 1);
+    memset(b64, 0, sizeof(b64));
+    if (close(fd) != 0 || !ok) { perror(path); return -1; }
+    *created = true;
+    return 0;
+}
+
 static void on_signal(int sig) {
     (void)sig;
     g_stop = 1;
@@ -53,9 +126,13 @@ static void on_signal(int sig) {
 
 static void usage(const char *argv0) {
     fprintf(stderr,
-            "usage: %s [--port N] [--bind ADDR] [--verbose]\n"
+            "usage: %s [--port N] [--bind ADDR] [--key FILE] [--print-key] [--verbose]\n"
             "  --port N     UDP port to listen on (default %d)\n"
             "  --bind ADDR  IPv4 address to bind (default 0.0.0.0)\n"
+            "  --key FILE   private key file (default: server.key next to this program;\n"
+            "               created on first start). Keep it private and keep it: players\n"
+            "               pin the public key, so a new file means new configs for all.\n"
+            "  --print-key  print the public key players need, then exit\n"
             "  --verbose    log a stats line every 10 s\n",
             argv0, 11453);
 }
@@ -63,13 +140,29 @@ static void usage(const char *argv0) {
 int main(int argc, char **argv) {
     int port = 11453;
     const char *bind_addr = "0.0.0.0";
+    char key_path[PATH_MAX];
+    default_key_path(key_path, sizeof(key_path));
+    bool print_key = false;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--port") && i + 1 < argc) port = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--key") && i + 1 < argc) snprintf(key_path, sizeof(key_path), "%s", argv[++i]);
+        else if (!strcmp(argv[i], "--print-key")) print_key = true;
         else if (!strcmp(argv[i], "--bind") && i + 1 < argc) bind_addr = argv[++i];
         else if (!strcmp(argv[i], "--verbose")) g_verbose = true;
         else { usage(argv[0]); return 2; }
     }
     if (port <= 0 || port > 65535) { usage(argv[0]); return 2; }
+
+    uint8_t priv[32], pub[32];
+    bool created;
+    if (load_or_create_key(key_path, priv, &created) != 0) return 1;
+    nxm_ns_pubkey(pub, priv);
+    char pub64[45];
+    nxm_ns_key_to_base64(pub64, pub);
+    if (print_key) {
+        printf("%s\n", pub64);
+        return 0;
+    }
 
     g_fd = socket(AF_INET, SOCK_DGRAM, 0);
     if (g_fd < 0) { perror("socket"); return 1; }
@@ -97,10 +190,26 @@ int main(int argc, char **argv) {
         if (fread(&r, sizeof(r), 1, ur) == 1) seed ^= r;
         fclose(ur);
     }
-    nxm_server_init(srv, seed, do_send, log_line, NULL);
+    nxm_srv_cfg cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    memcpy(cfg.private_key, priv, 32);
+    memset(priv, 0, sizeof(priv));
+    cfg.seed = seed;
+    cfg.send = do_send;
+    cfg.log = log_line;
+    cfg.random = rand_bytes;
+    cfg.tai64n = tai64n;
+    nxm_server_init(srv, &cfg);
+    memset(cfg.private_key, 0, 32);
 
-    char line[128];
+    char line[PATH_MAX + 128];
+    if (created) {
+        snprintf(line, sizeof(line), "created a new server key in %s", key_path);
+        log_line(NULL, line);
+    }
     snprintf(line, sizeof(line), "nxmesh-server protocol v%d listening on %s:%d/udp", NXM_VERSION, bind_addr, port);
+    log_line(NULL, line);
+    snprintf(line, sizeof(line), "server_key = %s   (players put this line in config/nxmesh/config.ini)", pub64);
     log_line(NULL, line);
 
     uint8_t pkt[NXM_MAX_PACKET + 64];

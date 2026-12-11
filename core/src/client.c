@@ -11,6 +11,91 @@ static void tx(nxm_client *c, nxm_addr to, const uint8_t *data, size_t len) {
     if (nxm_addr_valid(to)) c->cb.send(c->cb.user, to, data, len);
 }
 
+/* Everything for the server goes through our session with it. */
+static void srv_tx(nxm_client *c, const uint8_t *data, size_t len) {
+    nxm_ns_send(&c->ns, NXM_CLI_SRV_PEER, data, len, NULL, true, c->now_us);
+}
+
+static bool cand_alive(const nxm_cand *k, uint64_t now_us);
+static int peer_best(const nxm_client *c, const nxm_peer *p, uint64_t now_us);
+
+/* An encrypted packet for a room peer, handed to the server to pass on. */
+static void relay_to(nxm_client *c, int slot, const uint8_t *pkt, size_t len) {
+    if (c->conn != NXM_CONN_ONLINE || c->orphaned) return;
+    uint8_t buf[NXM_NS_MAX_PLAIN];
+    nxm_wr w;
+    nxm_wr_init(&w, buf, sizeof(buf));
+    nxm_wr_hdr(&w, NXM_T_RELAY, c->client_id);
+    nxm_wr_u8(&w, (uint8_t)slot);
+    nxm_wr_bytes(&w, pkt, len);
+    if (!w.err) srv_tx(c, buf, w.pos);
+}
+
+/* Where the session engine's datagrams go. */
+static void ns_route(void *user, int peer, const nxm_addr *to, const uint8_t *data, size_t len, bool handshake) {
+    nxm_client *c = user;
+    if (peer == NXM_CLI_SRV_PEER || peer < 0 || peer >= NXM_MAX_NODES) {
+        tx(c, to ? *to : c->cfg.server, data, len);
+        return;
+    }
+    nxm_peer *p = &c->peers[peer];
+    bool via_relay = to && nxm_addr_eq(*to, c->cfg.server);
+    if (to && !handshake) {
+        /* an answer goes back the way the packet came: direct, or relayed */
+        if (via_relay) relay_to(c, peer, data, len);
+        else tx(c, *to, data, len);
+        return;
+    }
+    if (handshake) {
+        /* we do not know yet which path works: try them all. That includes a
+         * handshake response: the initiator takes the first copy and drops
+         * the rest, and one lost response would otherwise cost a 5 s retry. */
+        bool sent_to = !to || via_relay;
+        if (!c->cfg.force_relay)
+            for (int k = 0; k < NXM_CAND_COUNT; k++)
+                if (p->cand[k].valid) {
+                    tx(c, p->cand[k].addr, data, len);
+                    if (to && nxm_addr_eq(p->cand[k].addr, *to)) sent_to = true;
+                }
+        if (!sent_to) tx(c, *to, data, len);
+        relay_to(c, peer, data, len);
+        return;
+    }
+    int best = peer_best(c, p, c->now_us);
+    bool relay = best < 0;
+    if (best >= 0) {
+        tx(c, p->cand[best].addr, data, len);
+        /* path looks shaky: cover it through the relay as well; the receiver's
+         * replay window drops whichever copy arrives second */
+        if (c->now_us - p->cand[best].last_rx_us > NXM_PATH_STALE_US) relay = true;
+    }
+    if (relay && c->conn == NXM_CONN_ONLINE && !c->orphaned) {
+        relay_to(c, peer, data, len);
+        if (c->count_relay) p->tx_relayed++;
+    }
+}
+
+static void ns_random(void *user, uint8_t *out, size_t len) {
+    nxm_client *c = user;
+    c->cb.random(c->cb.user, out, len);
+}
+
+static void ns_tai64n(void *user, uint8_t out[12]) {
+    nxm_client *c = user;
+    c->cb.tai64n(c->cb.user, out);
+}
+
+/* We never accept a key we were not told about: the server's, or a room
+ * member's from the server's KEYS. */
+static int ns_lookup(void *user, const uint8_t pub[32], nxm_addr from, bool create) {
+    nxm_client *c = user;
+    (void)from;
+    (void)create;
+    for (int i = 0; i <= NXM_MAX_NODES; i++)
+        if (c->ns_peers[i].used && memcmp(c->ns_peers[i].remote_pub, pub, 32) == 0) return i;
+    return -1;
+}
+
 void nxm_client_init(nxm_client *c, const nxm_client_cfg *cfg, const nxm_client_cbs *cb) {
     memset(c, 0, sizeof(*c));
     c->cfg = *cfg;
@@ -19,6 +104,13 @@ void nxm_client_init(nxm_client *c, const nxm_client_cfg *cfg, const nxm_client_
     c->rng = cfg->seed ^ 0xA5A5A5A55A5A5A5Aull;
     c->req_id = (uint16_t)nxm_rand64(&c->rng);
     c->scan_total = -1;
+    /* a fresh static key every boot: nothing to register anywhere */
+    uint8_t priv[32];
+    c->cb.random(c->cb.user, priv, 32);
+    nxm_ns_cbs ncb = {c, ns_route, ns_lookup, ns_random, ns_tai64n};
+    nxm_ns_init(&c->ns, priv, c->ns_peers, NXM_MAX_NODES + 1, &ncb);
+    memset(priv, 0, sizeof(priv));
+    nxm_ns_peer_set(&c->ns, NXM_CLI_SRV_PEER, c->cfg.server_key);
 }
 
 /* ------------------------------------------------------------------ */
@@ -29,16 +121,16 @@ static void send_hello(nxm_client *c, uint64_t now_us) {
     nxm_wr w;
     nxm_wr_init(&w, buf, sizeof(buf));
     nxm_wr_hdr(&w, NXM_T_HELLO, c->client_id);
-    nxm_wr_u64(&w, c->token);
     nxm_wr_u32(&w, c->cfg.lan.ip);
     nxm_wr_u16(&w, c->cfg.lan.port);
     nxm_wr_bytes(&w, c->cfg.lobby, NXM_LOBBY_SIZE);
-    nxm_wr_zero(&w, 56 > w.pos ? 56 - w.pos : 0);
-    tx(c, c->cfg.server, buf, w.pos);
+    c->now_us = now_us;
+    srv_tx(c, buf, w.pos);
     c->last_hello_us = now_us;
 }
 
 void nxm_client_start(nxm_client *c, uint64_t now_us) {
+    c->now_us = now_us;
     if (c->conn == NXM_CONN_ONLINE) return;
     c->conn = NXM_CONN_HELLO;
     send_hello(c, now_us);
@@ -46,6 +138,8 @@ void nxm_client_start(nxm_client *c, uint64_t now_us) {
 
 static void room_reset_peers(nxm_client *c) {
     memset(c->peers, 0, sizeof(c->peers));
+    memset(c->key_ids, 0, sizeof(c->key_ids));
+    for (int i = 0; i < NXM_MAX_NODES; i++) nxm_ns_peer_clear(&c->ns, i);
 }
 
 void nxm_client_forget_room(nxm_client *c) {
@@ -61,8 +155,6 @@ static void room_closed(nxm_client *c, int reason) {
     nxm_client_forget_room(c);
     emit(c, NXM_EV_ROOM_CLOSED, reason);
 }
-
-static bool cand_alive(const nxm_cand *k, uint64_t now_us);
 
 /* The server no longer knows our room. If we can still reach a peer directly,
  * a match in progress keeps running without it; the room just cannot change
@@ -85,6 +177,8 @@ static void room_lost_by_server(nxm_client *c, uint64_t now_us) {
 static void go_offline(nxm_client *c, uint64_t now_us) {
     if (c->conn == NXM_CONN_ONLINE) emit(c, NXM_EV_OFFLINE, 0);
     c->conn = NXM_CONN_HELLO;
+    /* the server may have restarted and forgotten our session: start a new one */
+    nxm_ns_peer_reset(&c->ns, NXM_CLI_SRV_PEER);
     send_hello(c, now_us);
 }
 
@@ -114,12 +208,13 @@ static int req_commit(nxm_client *c, nxm_wr *w, uint64_t now_us) {
     if (w->err) { c->req_type = 0; return NXM_E_BAD_REQUEST; }
     c->req_len = w->pos;
     c->req_first_us = c->req_last_us = now_us;
+    c->now_us = now_us;
     if (c->conn != NXM_CONN_ONLINE) {
         /* fail fast rather than make the game wait for a timeout */
         req_finish(c, NXM_E_OFFLINE, 0);
         return NXM_OK;
     }
-    tx(c, c->cfg.server, c->req_buf, c->req_len);
+    srv_tx(c, c->req_buf, c->req_len);
     return NXM_OK;
 }
 
@@ -234,27 +329,9 @@ static int peer_find_cand(const nxm_peer *p, nxm_addr from) {
 }
 
 static void send_to_peer(nxm_client *c, int slot, const uint8_t *pkt, size_t len, uint64_t now_us, bool count) {
-    nxm_peer *p = &c->peers[slot];
-    int best = peer_best(c, p, now_us);
-    bool relay = best < 0;
-    if (best >= 0) {
-        tx(c, p->cand[best].addr, pkt, len);
-        /* path looks shaky: cover it through the relay as well, the receiver
-         * drops whichever copy arrives second */
-        if (now_us - p->cand[best].last_rx_us > NXM_PATH_STALE_US) relay = true;
-    }
-    if (relay && c->conn == NXM_CONN_ONLINE && !c->orphaned && len + NXM_HDR_SIZE + 1 <= NXM_MAX_PACKET + 64) {
-        uint8_t buf[NXM_MAX_PACKET + 64];
-        nxm_wr w;
-        nxm_wr_init(&w, buf, sizeof(buf));
-        nxm_wr_hdr(&w, NXM_T_RELAY, c->client_id);
-        nxm_wr_u8(&w, (uint8_t)slot);
-        nxm_wr_bytes(&w, pkt, len);
-        if (!w.err) {
-            tx(c, c->cfg.server, buf, w.pos);
-            if (count) p->tx_relayed++;
-        }
-    }
+    c->count_relay = count;
+    nxm_ns_send(&c->ns, slot, pkt, len, NULL, true, now_us);
+    c->count_relay = false;
 }
 
 static void send_punch(nxm_client *c, int slot, nxm_addr to, uint8_t flags, uint32_t echo, uint64_t now_us) {
@@ -271,18 +348,11 @@ static void send_punch(nxm_client *c, int slot, nxm_addr to, uint8_t flags, uint
     nxm_wr_u16(&w, 0);
     nxm_wr_u32(&w, (uint32_t)now_us);
     nxm_wr_u32(&w, echo);
-    if (flags & NXM_PUNCH_F_RELAYED) {
-        if (c->conn != NXM_CONN_ONLINE) return;
-        uint8_t rb[48];
-        nxm_wr rw;
-        nxm_wr_init(&rw, rb, sizeof(rb));
-        nxm_wr_hdr(&rw, NXM_T_RELAY, c->client_id);
-        nxm_wr_u8(&rw, (uint8_t)slot);
-        nxm_wr_bytes(&rw, buf, w.pos);
-        tx(c, c->cfg.server, rb, rw.pos);
-    } else {
-        tx(c, to, buf, w.pos);
-    }
+    if ((flags & NXM_PUNCH_F_RELAYED) && c->conn != NXM_CONN_ONLINE) return;
+    /* a probe for one particular path: sent there (to the server = relayed),
+     * never queued; without a session this only starts the handshake */
+    nxm_addr dst = (flags & NXM_PUNCH_F_RELAYED) ? c->cfg.server : to;
+    nxm_ns_send(&c->ns, slot, buf, w.pos, &dst, false, now_us);
 }
 
 static uint8_t peer_redundancy(const nxm_client *c, const nxm_peer *p) {
@@ -341,6 +411,7 @@ static bool rx_accept(nxm_peer *p, uint16_t seq) {
 
 int nxm_client_send(nxm_client *c, int dst_slot, uint16_t src_port, uint16_t dst_port, const uint8_t *data,
                     size_t len, uint64_t now_us) {
+    c->now_us = now_us;
     if (!c->in_room || len > NXM_MAX_PAYLOAD) return 0;
     bool bc = dst_slot == NXM_SLOT_BROADCAST;
     if (!bc && (dst_slot < 0 || dst_slot >= NXM_MAX_NODES)) return 0;
@@ -424,13 +495,13 @@ static int peer_direct_rx(nxm_client *c, nxm_peer *p, nxm_addr from, uint64_t no
     return k;
 }
 
-static void on_punch(nxm_client *c, nxm_addr from, uint32_t key, nxm_rd *r, uint64_t now_us) {
+static void on_punch(nxm_client *c, int via, nxm_addr from, uint32_t key, nxm_rd *r, uint64_t now_us) {
     uint8_t src = nxm_rd_u8(r), dst = nxm_rd_u8(r), flags = nxm_rd_u8(r);
     nxm_rd_u8(r);
     uint16_t loss = nxm_rd_u16(r);
     nxm_rd_u16(r);
     uint32_t t = nxm_rd_u32(r), echo = nxm_rd_u32(r);
-    if (r->err) return;
+    if (r->err || src != via) return; /* the session says who sent it */
     nxm_peer *p = peer_packet(c, key, src, dst);
     if (!p) return;
     bool relayed = (flags & NXM_PUNCH_F_RELAYED) != 0;
@@ -460,12 +531,12 @@ static void on_punch(nxm_client *c, nxm_addr from, uint32_t key, nxm_rd *r, uint
     }
 }
 
-static void on_data(nxm_client *c, nxm_addr from, uint32_t key, nxm_rd *r, uint64_t now_us) {
+static void on_data(nxm_client *c, int via, nxm_addr from, uint32_t key, nxm_rd *r, uint64_t now_us) {
     uint8_t src = nxm_rd_u8(r), dst = nxm_rd_u8(r);
     uint16_t seq = nxm_rd_u16(r);
     uint8_t nframes = nxm_rd_u8(r);
     nxm_rd_u8(r);
-    if (r->err || nframes == 0 || nframes > 1 + NXM_MAX_REDUNDANCY) return;
+    if (r->err || nframes == 0 || nframes > 1 + NXM_MAX_REDUNDANCY || src != via) return;
     nxm_peer *p = peer_packet(c, key, src, dst);
     if (!p) return;
     if (nxm_addr_eq(from, c->cfg.server)) c->last_peer_rx_us = now_us;
@@ -509,7 +580,45 @@ static void send_state_ack(nxm_client *c, uint32_t version) {
     nxm_wr_init(&w, buf, sizeof(buf));
     nxm_wr_hdr(&w, NXM_T_STATE_ACK, c->client_id);
     nxm_wr_u32(&w, version);
-    tx(c, c->cfg.server, buf, w.pos);
+    srv_tx(c, buf, w.pos);
+}
+
+/* Give every member whose key we have a session slot. */
+static void apply_keys(nxm_client *c) {
+    if (!c->in_room) return;
+    for (int i = 0; i < NXM_MAX_NODES; i++) {
+        nxm_peer *p = &c->peers[i];
+        if (!p->present || p->keyed || c->key_ids[i] != p->client_id) continue;
+        static const uint8_t zero[32] = {0};
+        if (!memcmp(c->keys[i], zero, 32)) continue;
+        nxm_ns_peer_set(&c->ns, i, c->keys[i]);
+        p->keyed = true;
+    }
+}
+
+/* The server repeats STATE and KEYS until we ack, so only ack once we can
+ * talk to every member. */
+static void maybe_ack(nxm_client *c) {
+    if (!c->have_state_version) return;
+    if (c->in_room)
+        for (int i = 0; i < NXM_MAX_NODES; i++)
+            if (c->peers[i].present && !c->peers[i].keyed) return;
+    send_state_ack(c, c->state_version);
+}
+
+static void on_keys(nxm_client *c, nxm_rd *r) {
+    nxm_rd_u32(r); /* version: keys are matched to members by id instead */
+    uint32_t ids[NXM_MAX_NODES];
+    uint8_t keys[NXM_MAX_NODES][32];
+    for (int i = 0; i < NXM_MAX_NODES; i++) {
+        ids[i] = nxm_rd_u32(r);
+        nxm_rd_copy(r, keys[i], 32);
+    }
+    if (r->err) return;
+    memcpy(c->key_ids, ids, sizeof(ids));
+    memcpy(c->keys, keys, sizeof(keys));
+    apply_keys(c);
+    maybe_ack(c);
 }
 
 static void on_state(nxm_client *c, nxm_rd *r, uint64_t now_us) {
@@ -520,13 +629,16 @@ static void on_state(nxm_client *c, nxm_rd *r, uint64_t now_us) {
     uint8_t reason = nxm_rd_u8(r);
     nxm_rd_u8(r);
     if (r->err) return;
-    send_state_ack(c, version);
-    if (c->have_state_version && (int32_t)(version - c->state_version) <= 0) return; /* old or duplicate */
+    if (c->have_state_version && (int32_t)(version - c->state_version) <= 0) { /* old or duplicate */
+        maybe_ack(c);
+        return;
+    }
 
     if (flags & NXM_STATE_F_CLOSED) {
         c->state_version = version;
         c->have_state_version = true;
         if (c->in_room && key == c->room_key) room_closed(c, reason ? reason : NXM_CLOSE_DESTROYED_BY_SYSTEM);
+        maybe_ack(c);
         return;
     }
     const uint8_t *ni = nxm_rd_bytes(r, NXM_NETINFO_SIZE);
@@ -545,7 +657,10 @@ static void on_state(nxm_client *c, nxm_rd *r, uint64_t now_us) {
     c->state_version = version;
     c->have_state_version = true;
     /* a push that raced with our own leave must not pull us back in */
-    if (!c->want_room) return;
+    if (!c->want_room) {
+        maybe_ack(c);
+        return;
+    }
 
     c->orphaned = false;
     if (!c->in_room || c->room_key != key) {
@@ -560,10 +675,12 @@ static void on_state(nxm_client *c, nxm_rd *r, uint64_t now_us) {
     for (int i = 0; i < NXM_MAX_NODES; i++) {
         nxm_peer *p = &c->peers[i];
         if (i == slot || pe[i].id == 0) {
+            if (p->present) nxm_ns_peer_clear(&c->ns, i);
             memset(p, 0, sizeof(*p));
             continue;
         }
         if (!p->present || p->client_id != pe[i].id) {
+            if (p->present) nxm_ns_peer_clear(&c->ns, i);
             memset(p, 0, sizeof(*p));
             p->present = true;
             p->client_id = pe[i].id;
@@ -575,6 +692,8 @@ static void on_state(nxm_client *c, nxm_rd *r, uint64_t now_us) {
         if (pe[i].pub.ip == c->public_addr.ip && !nxm_addr_eq(pe[i].lan, pe[i].pub)) lan = pe[i].lan;
         cand_set(&p->cand[NXM_CAND_LAN], lan, now_us);
     }
+    apply_keys(c);
+    maybe_ack(c);
     emit(c, NXM_EV_ROOM_UPDATED, 0);
 }
 
@@ -592,16 +711,14 @@ static void on_server_packet(nxm_client *c, int type, uint32_t session, nxm_rd *
     }
     if (type == NXM_T_WELCOME) {
         if (c->conn != NXM_CONN_HELLO) return;
-        uint64_t token = nxm_rd_u64(r);
         nxm_addr pub;
         pub.ip = nxm_rd_u32(r);
         pub.port = nxm_rd_u16(r);
         uint8_t resumed = nxm_rd_u8(r);
         uint8_t in_room = nxm_rd_u8(r);
-        if (r->err || session == 0 || token == 0) return;
+        if (r->err || session == 0) return;
         if (!resumed) c->have_state_version = false; /* new session, versions restart */
         c->client_id = session;
-        c->token = token;
         c->public_addr = pub;
         c->conn = NXM_CONN_ONLINE;
         c->last_server_rx_us = c->last_ping_us = now_us;
@@ -652,29 +769,60 @@ static void on_server_packet(nxm_client *c, int type, uint32_t session, nxm_rd *
         case NXM_T_STATE:
             on_state(c, r, now_us);
             break;
+        case NXM_T_KEYS:
+            on_keys(c, r);
+            break;
         default:
             break;
     }
 }
 
 void nxm_client_on_packet(nxm_client *c, nxm_addr from, const uint8_t *data, size_t len, uint64_t now_us) {
+    c->now_us = now_us;
+    if (len >= 2 && data[0] == NXM_MAGIC0 && data[1] == NXM_MAGIC1) {
+        /* an old (plaintext) server can only tell us it speaks another version */
+        nxm_rd r;
+        nxm_rd_init(&r, data, len);
+        uint32_t session = 0;
+        uint8_t ver = 0;
+        if (!nxm_addr_eq(from, c->cfg.server) || nxm_rd_hdr(&r, &session, &ver) != NXM_T_ERR || ver == NXM_VERSION)
+            return;
+        if (nxm_rd_u8(&r) == NXM_E_VERSION && !r.err && c->conn == NXM_CONN_HELLO) {
+            c->conn = NXM_CONN_VERSION_MISMATCH;
+            emit(c, NXM_EV_OFFLINE, NXM_E_VERSION);
+        }
+        return;
+    }
+    if (len > sizeof(c->rxbuf)) return;
+    memcpy(c->rxbuf, data, len);
+    const uint8_t *plain;
+    size_t plain_len;
+    bool authenticated;
+    int peer = nxm_ns_recv(&c->ns, from, c->rxbuf, len, now_us, &plain, &plain_len, &authenticated);
+    if (peer < 0 || !plain) return;
     nxm_rd r;
-    nxm_rd_init(&r, data, len);
+    nxm_rd_init(&r, plain, plain_len);
     uint32_t session = 0;
     uint8_t ver = 0;
     int type = nxm_rd_hdr(&r, &session, &ver);
     if (type < 0 || ver != NXM_VERSION) return;
-    if (type == NXM_T_PUNCH) { on_punch(c, from, session, &r, now_us); return; }
-    if (type == NXM_T_DATA) { on_data(c, from, session, &r, now_us); return; }
-    if (!nxm_addr_eq(from, c->cfg.server)) return;
-    on_server_packet(c, type, session, &r, now_us);
+    if (peer == NXM_CLI_SRV_PEER) {
+        if (!nxm_addr_eq(from, c->cfg.server)) return;
+        if (type == NXM_T_PUNCH || type == NXM_T_DATA) return; /* peers' packets never come in the server's session */
+        on_server_packet(c, type, session, &r, now_us);
+        return;
+    }
+    if (type == NXM_T_PUNCH) on_punch(c, peer, from, session, &r, now_us);
+    else if (type == NXM_T_DATA) on_data(c, peer, from, session, &r, now_us);
 }
 
 /* ------------------------------------------------------------------ */
 /* timers                                                              */
 
 void nxm_client_tick(nxm_client *c, uint64_t now_us) {
+    c->now_us = now_us;
     if (c->conn == NXM_CONN_IDLE || c->conn == NXM_CONN_VERSION_MISMATCH) return;
+    nxm_ns_tick(&c->ns, now_us);
 
     if (c->conn == NXM_CONN_HELLO) {
         if (now_us - c->last_hello_us >= NXM_HELLO_INTERVAL_US) send_hello(c, now_us);
@@ -687,7 +835,7 @@ void nxm_client_tick(nxm_client *c, uint64_t now_us) {
             nxm_wr_init(&w, buf, sizeof(buf));
             nxm_wr_hdr(&w, NXM_T_PING, c->client_id);
             nxm_wr_u32(&w, (uint32_t)now_us);
-            tx(c, c->cfg.server, buf, w.pos);
+            srv_tx(c, buf, w.pos);
             c->last_ping_us = now_us;
         }
     }
@@ -700,7 +848,7 @@ void nxm_client_tick(nxm_client *c, uint64_t now_us) {
             else req_finish(c, NXM_E_TIMEOUT, 0);
         } else if (now_us - c->req_last_us >= NXM_REQ_RETRY_US && c->conn == NXM_CONN_ONLINE &&
                    !(c->req_type == NXM_T_SCAN && c->scan_total >= 0)) {
-            tx(c, c->cfg.server, c->req_buf, c->req_len);
+            srv_tx(c, c->req_buf, c->req_len);
             c->req_last_us = now_us;
         }
     }

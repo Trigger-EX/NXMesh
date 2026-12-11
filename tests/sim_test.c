@@ -96,6 +96,7 @@ static void pump_traffic(sim *s, uint64_t duration_us, size_t payload) {
             for (int d = 0; d < NXM_MAX_NODES; d++) {
                 if (d == n->cli.my_slot || !n->cli.peers[d].present) continue;
                 nxm_put32(buf, g_tag);
+                if (s->watch_len && payload >= 4 + s->watch_len) memcpy(buf + 4, s->watch, s->watch_len);
                 nxm_client_send(&n->cli, d, (uint16_t)(30000 + i), 30000, buf, payload, s->now_us);
             }
         }
@@ -188,7 +189,8 @@ static void t_basic(void) {
     nxm_client_get_stats(&a->cli, s.now_us, &st);
     CHECK(st.peers[0].path == NXM_PATH_DIRECT && st.peers[2].path == NXM_PATH_DIRECT, "direct paths");
     CHECK(st.peers[0].rtt_us > 36000 && st.peers[0].rtt_us < 46000, "rtt ~40ms (4 x 10ms access links), got %u", st.peers[0].rtt_us);
-    CHECK(s.srv->stats.relayed_packets < 20, "almost nothing relayed (%llu)", (unsigned long long)s.srv->stats.relayed_packets);
+    /* only handshake copies (both directions try every path) and the odd stale-path cover */
+    CHECK(s.srv->stats.relayed_packets < 30, "almost nothing relayed (%llu)", (unsigned long long)s.srv->stats.relayed_packets);
 
     /* station leaves */
     nxm_client_leave(&b->cli, s.now_us);
@@ -382,7 +384,7 @@ static void t_server_outage(void) {
     CHECK(s.srv->stats.rooms == 1, "server still has the room");
 
     /* server restarts and forgets everything: the match must keep going */
-    nxm_server_init(s.srv, 99, s.srv->send, NULL, &s);
+    sim_server_restart(&s, 99, s.srv->send, &s);
     clear_rx(&s);
     pump_traffic(&s, 15 * SEC, 100);
     CHECK(h->cli.in_room && a->cli.in_room, "match survives a server restart");
@@ -526,10 +528,11 @@ static void t_fuzz(void) {
     memset(pay, 7, sizeof(pay));
     for (int i = 0; i < 4; i++) nxm_client_send(&a->cli, 0, 1, 2, pay, 100, now);
     nxm_client_tick(&a->cli, now + 2 * SEC);
-    nxm_server_init(s.srv, 1, (nxm_srv_send_fn)cap_send, NULL, NULL);
+    sim_server_restart(&s, 1, (nxm_srv_send_fn)cap_send, NULL);
     nxm_client_cfg cfg = h->cli.cfg;
     static nxm_client tmp;
-    nxm_client_cbs tcb = {NULL, cap_send, fuzz_deliver, NULL};
+    static uint64_t tmp_rng = 77;
+    nxm_client_cbs tcb = {&tmp_rng, cap_send, fuzz_deliver, NULL, sim_random, cb.tai64n};
     nxm_client_init(&tmp, &cfg, &tcb);
     nxm_client_start(&tmp, now);
     for (int i = 0; i < g_ncap && i < 8; i++) nxm_server_on_packet(s.srv, h->priv, g_cap[i], g_cap_len[i], now);
@@ -554,6 +557,187 @@ static void t_fuzz(void) {
     sim_free(&s);
 }
 
+/* ---- security: what an attacker on the wire, a rogue server operator's
+ * passive view, or a malicious room member can and cannot do ---- */
+static const char MARK[16] = "SECRET-GAME-DATA";
+
+static struct { nxm_addr from, to; uint16_t len; uint8_t d[NXM_MAX_PACKET + 64]; } g_tapbuf[512];
+static int g_ntap;
+static void tap_capture(sim *s, nxm_addr from, nxm_addr to, const uint8_t *d, size_t l) {
+    (void)s;
+    if (g_ntap >= 512 || l > sizeof(g_tapbuf[0].d)) return;
+    g_tapbuf[g_ntap].from = from;
+    g_tapbuf[g_ntap].to = to;
+    g_tapbuf[g_ntap].len = (uint16_t)l;
+    memcpy(g_tapbuf[g_ntap].d, d, l);
+    g_ntap++;
+}
+
+static int count_tag(sim_node *n, int from_slot, uint32_t tag) {
+    int k = 0;
+    for (int i = 0; i < n->n_rx; i++)
+        if (n->rx[i].src_slot == from_slot && n->rx[i].tag == tag) k++;
+    return k;
+}
+
+/* A room member hand-builds a DATA packet and sends it, encrypted under its
+ * own session with `victim`, claiming to come from slot `claim`. */
+static void forge_data(sim_node *atk, int victim, int claim, uint16_t seq, uint32_t tag, uint64_t now) {
+    uint8_t pkt[NXM_MAX_PACKET], payload[8];
+    nxm_put32(payload, tag);
+    nxm_put32(payload + 4, 0);
+    nxm_wr w;
+    nxm_wr_init(&w, pkt, sizeof(pkt));
+    nxm_wr_hdr(&w, NXM_T_DATA, atk->cli.room_key);
+    nxm_wr_u8(&w, (uint8_t)claim);
+    nxm_wr_u8(&w, (uint8_t)victim);
+    nxm_wr_u16(&w, seq);
+    nxm_wr_u8(&w, 1);
+    nxm_wr_u8(&w, 0);
+    nxm_wr_u16(&w, sizeof(payload));
+    nxm_wr_u16(&w, 30000);
+    nxm_wr_u16(&w, 30000);
+    nxm_wr_u8(&w, 0);
+    nxm_wr_bytes(&w, payload, sizeof(payload));
+    nxm_ns_send(&atk->cli.ns, victim, pkt, w.pos, NULL, true, now);
+}
+
+static void t_security(void) {
+    printf("security: confidentiality, server key, impersonation, replay\n");
+    {
+        /* direct room: game data never appears in clear on the wire */
+        sim s;
+        sim_init(&s, 21);
+        memcpy(s.watch, MARK, 16);
+        s.watch_len = 16;
+        sim_node *h = sim_add_client(&s, SIM_NAT_CONE, 1, "", NXM_REDUNDANCY_AUTO);
+        sim_node *a = sim_add_client(&s, SIM_NAT_CONE, 2, "", NXM_REDUNDANCY_AUTO);
+        wait_online(&s);
+        do_create(&s, h, LCID_SMASH, 8, 0x5ec1);
+        do_join_first(&s, a, LCID_SMASH, "a");
+        sim_run(&s, 1 * SEC);
+        clear_rx(&s);
+        uint64_t pk0 = s.wire_pkts;
+        pump_traffic(&s, 1 * SEC, 120);
+        sim_run(&s, 200 * MS);
+        CHECK(count_rx(h, 1, NULL) >= 59 && count_rx(a, 0, NULL) >= 59, "game traffic flowed (%d/%d)", count_rx(h, 1, NULL), count_rx(a, 0, NULL));
+        CHECK(s.wire_pkts - pk0 > 100, "packets on the wire (%llu)", (unsigned long long)(s.wire_pkts - pk0));
+        CHECK(s.watch_hits == 0, "plaintext game data seen on the wire %llu times", (unsigned long long)s.watch_hits);
+        sim_free(&s);
+    }
+    {
+        /* relay-only room: everything passes through the server, which
+         * still only ever handles end-to-end ciphertext */
+        sim s;
+        sim_init(&s, 22);
+        memcpy(s.watch, MARK, 16);
+        s.watch_len = 16;
+        sim_node *h = sim_add_client(&s, SIM_NAT_CONE, 1, "", NXM_REDUNDANCY_AUTO);
+        sim_node *a = sim_add_client(&s, SIM_NAT_CONE, 2, "", NXM_REDUNDANCY_AUTO);
+        h->cli.cfg.force_relay = a->cli.cfg.force_relay = true;
+        wait_online(&s);
+        do_create(&s, h, LCID_SMASH, 8, 0x5ec2);
+        do_join_first(&s, a, LCID_SMASH, "a");
+        sim_run(&s, 1 * SEC);
+        clear_rx(&s);
+        pump_traffic(&s, 1 * SEC, 120);
+        sim_run(&s, 300 * MS);
+        nxm_stats st;
+        nxm_client_get_stats(&h->cli, s.now_us, &st);
+        CHECK(st.peers[1].path == NXM_PATH_RELAY, "path is relay");
+        CHECK(count_rx(h, 1, NULL) >= 59, "relayed game traffic flowed (%d)", count_rx(h, 1, NULL));
+        CHECK(s.watch_hits == 0, "plaintext game data seen on the wire %llu times", (unsigned long long)s.watch_hits);
+        /* the server's own decrypt buffer never held the game bytes either */
+        bool in_srv = false;
+        for (size_t i = 0; i + 16 <= sizeof(s.srv->rxbuf); i++)
+            if (!memcmp(s.srv->rxbuf + i, MARK, 16)) in_srv = true;
+        CHECK(!in_srv, "server decrypted peer game data");
+        sim_free(&s);
+    }
+    {
+        /* wrong server key: never online, and the server keeps no state */
+        sim s;
+        sim_init(&s, 23);
+        sim_node *ok = sim_add_client(&s, SIM_NAT_CONE, 1, "", NXM_REDUNDANCY_AUTO);
+        wait_online(&s);
+        uint32_t clients0 = s.srv->stats.clients;
+        uint8_t wrong[32];
+        memcpy(wrong, nxm_server_pubkey(s.srv), 32);
+        wrong[5] ^= 0x40;
+        s.client_server_key = wrong;
+        sim_node *bad = sim_add_client(&s, SIM_NAT_CONE, 2, "", NXM_REDUNDANCY_AUTO);
+        s.client_server_key = NULL;
+        sim_run(&s, 8 * SEC);
+        CHECK(ok->cli.conn == NXM_CONN_ONLINE, "good client online");
+        CHECK(bad->cli.conn != NXM_CONN_ONLINE, "client with wrong server key got online");
+        CHECK(s.srv->stats.clients == clients0, "server allocated a client for a bad handshake (%u -> %u)", clients0, s.srv->stats.clients);
+        CHECK(s.srv->ns.stats.rx_bad_mac > 0, "server dropped the handshakes at mac1 (%llu)", (unsigned long long)s.srv->ns.stats.rx_bad_mac);
+        sim_free(&s);
+    }
+    {
+        /* impersonation and replay inside a 3-player room */
+        sim s;
+        sim_init(&s, 24);
+        sim_node *h = sim_add_client(&s, SIM_NAT_CONE, 1, "", NXM_REDUNDANCY_AUTO);
+        sim_node *a = sim_add_client(&s, SIM_NAT_CONE, 2, "", NXM_REDUNDANCY_AUTO);
+        sim_node *b = sim_add_client(&s, SIM_NAT_NONE, 3, "", NXM_REDUNDANCY_AUTO);
+        wait_online(&s);
+        do_create(&s, h, LCID_SMASH, 8, 0x5ec3);
+        do_join_first(&s, a, LCID_SMASH, "a");
+        do_join_first(&s, b, LCID_SMASH, "b");
+        sim_run(&s, 1 * SEC);
+        int hs = h->cli.my_slot, as = a->cli.my_slot, bs = b->cli.my_slot;
+        CHECK(hs == 0 && as == 1 && bs == 2, "slots %d %d %d", hs, as, bs);
+
+        /* control: a forged packet that tells the truth about its sender is accepted */
+        clear_rx(&s);
+        forge_data(a, bs, as, (uint16_t)(a->cli.peers[bs].tx_seq + 50), 0xC0FFEE01, s.now_us);
+        sim_run(&s, 200 * MS);
+        CHECK(count_tag(b, as, 0xC0FFEE01) == 1, "control packet from a delivered");
+        /* attack: a claims to be the host */
+        forge_data(a, bs, hs, (uint16_t)(h->cli.peers[bs].tx_seq + 50), 0xBAD0BAD0, s.now_us);
+        sim_run(&s, 200 * MS);
+        CHECK(count_tag(b, hs, 0xBAD0BAD0) == 0, "member impersonated the host");
+        /* attack: an outsider (no session key) blasts fake DATA at b */
+        {
+            uint8_t junk[96];
+            for (int i = 0; i < 64; i++) {
+                for (size_t k = 0; k < sizeof(junk); k++) junk[k] = (uint8_t)(sim_frand(&s) * 256);
+                junk[0] = 4; junk[1] = junk[2] = junk[3] = 0;
+                sim_inject(&s, h->priv, b->priv, junk, sizeof(junk));
+            }
+            sim_run(&s, 200 * MS);
+            CHECK(b->n_rx == 1, "outsider junk delivered (%d)", b->n_rx);
+        }
+
+        /* replay: capture a second of real traffic, then put it all back on the wire */
+        g_ntap = 0;
+        s.tap = tap_capture;
+        pump_traffic(&s, 1 * SEC, 60);
+        sim_run(&s, 300 * MS);
+        s.tap = NULL;
+        CHECK(g_ntap > 100, "captured %d packets", g_ntap);
+        sim_run(&s, 1 * SEC);
+        clear_rx(&s);
+        uint64_t rep0 = 0;
+        for (int i = 0; i < s.n_nodes; i++) rep0 += s.nodes[i].cli.ns.stats.rx_replay;
+        for (int i = 0; i < g_ntap; i++) sim_inject(&s, g_tapbuf[i].from, g_tapbuf[i].to, g_tapbuf[i].d, g_tapbuf[i].len);
+        sim_run(&s, 300 * MS);
+        int got = 0;
+        for (int i = 0; i < s.n_nodes; i++) got += s.nodes[i].n_rx;
+        uint64_t rep1 = 0;
+        for (int i = 0; i < s.n_nodes; i++) rep1 += s.nodes[i].cli.ns.stats.rx_replay;
+        CHECK(got == 0, "replayed traffic delivered %d datagrams", got);
+        CHECK(rep1 > rep0, "replays counted (%llu)", (unsigned long long)(rep1 - rep0));
+        CHECK(h->cli.in_room && a->cli.in_room && b->cli.in_room, "room survived the replay");
+        /* and the room still works afterwards */
+        pump_traffic(&s, 500 * MS, 60);
+        sim_run(&s, 200 * MS);
+        CHECK(count_rx(b, hs, NULL) >= 29, "traffic after replay (%d)", count_rx(b, hs, NULL));
+        sim_free(&s);
+    }
+}
+
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     t_basic();
@@ -565,6 +749,7 @@ int main(void) {
     t_server_outage();
     t_loss();
     t_fuzz();
+    t_security();
     printf("\n%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

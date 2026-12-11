@@ -9,6 +9,7 @@
 #define NXM_SERVER_H
 
 #include "ldn.h"
+#include "noise.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -28,8 +29,9 @@ typedef void (*nxm_srv_log_fn)(void *user, const char *msg);
 typedef struct {
     bool used;
     uint32_t id;
-    uint64_t token;
-    nxm_addr addr; /* as seen by us: the client's public endpoint */
+    uint8_t pub[32];  /* the client's static key: its identity for this boot */
+    bool hello;       /* has sent HELLO in this session */
+    nxm_addr addr; /* as seen by us: the client's public endpoint (follows roaming) */
     nxm_addr lan;  /* as reported by the client */
     uint64_t last_rx_us;
     char lobby[NXM_LOBBY_SIZE];
@@ -63,18 +65,37 @@ typedef struct {
     uint32_t clients, rooms;
 } nxm_srv_stats;
 
+typedef struct {
+    uint8_t private_key[32]; /* the server's static key; clients pin its public half */
+    uint64_t seed;           /* for room keys and ids (not secrets) */
+    nxm_srv_send_fn send;
+    nxm_srv_log_fn log;
+    void (*random)(void *user, uint8_t *out, size_t len); /* CSPRNG */
+    void (*tai64n)(void *user, uint8_t out[12]);           /* wall clock */
+    void *user;
+} nxm_srv_cfg;
+
 typedef struct nxm_server {
     nxm_srv_send_fn send;
     nxm_srv_log_fn log;
+    void (*random)(void *user, uint8_t *out, size_t len);
+    void (*tai64n)(void *user, uint8_t out[12]);
     void *user;
+    uint64_t now_us;
     uint64_t rng;
     uint64_t last_tick_us;
     nxm_srv_stats stats;
     nxm_srv_client clients[NXM_SRV_MAX_CLIENTS];
     nxm_srv_room rooms[NXM_SRV_MAX_ROOMS];
+    /* one session engine; peer number = client table index */
+    nxm_ns ns;
+    nxm_ns_peer ns_peers[NXM_SRV_MAX_CLIENTS];
+    uint8_t rxbuf[NXM_NS_MAX_WIRE];
 } nxm_server;
 
-void nxm_server_init(nxm_server *s, uint64_t seed, nxm_srv_send_fn send, nxm_srv_log_fn log, void *user);
+void nxm_server_init(nxm_server *s, const nxm_srv_cfg *cfg);
+/* The server's public key, which every client needs in its config. */
+const uint8_t *nxm_server_pubkey(const nxm_server *s);
 void nxm_server_on_packet(nxm_server *s, nxm_addr from, const uint8_t *data, size_t len, uint64_t now_us);
 /* Call at least every ~50 ms. */
 void nxm_server_tick(nxm_server *s, uint64_t now_us);

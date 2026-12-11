@@ -16,3 +16,4 @@ __pycache__/
 *.map
 fake-sd/
 *.egg-info/
+*.key

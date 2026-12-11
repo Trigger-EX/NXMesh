@@ -9,6 +9,7 @@
 #define NXM_CLIENT_H
 
 #include "ldn.h"
+#include "noise.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -52,6 +53,7 @@ enum nxm_path { NXM_PATH_NONE = 0, NXM_PATH_DIRECT, NXM_PATH_RELAY };
 
 typedef struct {
     nxm_addr server;
+    uint8_t server_key[32];       /* the server's public key: nothing else is accepted */
     nxm_addr lan;                 /* our own LAN endpoint, for same-NAT peers */
     char lobby[NXM_LOBBY_SIZE];
     uint8_t redundancy;           /* 0..3, or NXM_REDUNDANCY_AUTO */
@@ -66,6 +68,10 @@ typedef struct {
     void (*deliver)(void *user, int src_slot, uint16_t src_port, uint16_t dst_port, bool broadcast,
                     const uint8_t *data, size_t len);
     void (*event)(void *user, int ev, int arg);
+    /* CSPRNG, for our per-boot key and handshake ephemerals */
+    void (*random)(void *user, uint8_t *out, size_t len);
+    /* TAI64N wall clock (anything that increases within a boot will do) */
+    void (*tai64n)(void *user, uint8_t out[12]);
 } nxm_client_cbs;
 
 typedef struct {
@@ -84,6 +90,7 @@ typedef struct {
 
 typedef struct {
     bool present;
+    bool keyed; /* its session key is known (from KEYS) */
     uint32_t client_id;
     nxm_cand cand[NXM_CAND_COUNT];
     uint64_t last_punch_us, last_relay_punch_us;
@@ -133,7 +140,6 @@ typedef struct nxm_client {
     /* server session */
     uint8_t conn;
     uint32_t client_id;
-    uint64_t token;
     nxm_addr public_addr;
     uint64_t last_hello_us, last_ping_us, last_server_rx_us;
     uint32_t server_rtt_us;
@@ -165,7 +171,18 @@ typedef struct nxm_client {
     uint8_t netinfo[NXM_NETINFO_SIZE];
     nxm_peer peers[NXM_MAX_NODES];
     uint64_t last_peer_rx_us;
+    /* members' keys from the latest KEYS push, by slot */
+    uint32_t key_ids[NXM_MAX_NODES];
+    uint8_t keys[NXM_MAX_NODES][32];
+    /* sessions: peer number = room slot, NXM_CLI_SRV_PEER = the server */
+    nxm_ns ns;
+    nxm_ns_peer ns_peers[NXM_MAX_NODES + 1];
+    uint64_t now_us;
+    bool count_relay;
+    uint8_t rxbuf[NXM_NS_MAX_WIRE];
 } nxm_client;
+
+#define NXM_CLI_SRV_PEER NXM_MAX_NODES
 
 void nxm_client_init(nxm_client *c, const nxm_client_cfg *cfg, const nxm_client_cbs *cb);
 /* (Re)start talking to the server. */

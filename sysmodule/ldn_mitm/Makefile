@@ -16,7 +16,7 @@ VERSION_DEFINES	:= -DGITDESCVER="\"${TARGET_VERSION}\""
 
 
 # portable nxmesh sources shared with the PC server and tests
-NXMESH_INCLUDES := -I$(NXMESH_ROOT)/core/include -I$(NXMESH_ROOT)/node -I$(NXMESH_ROOT)/wg
+NXMESH_INCLUDES := -I$(NXMESH_ROOT)/core/include -I$(NXMESH_ROOT)/node
 
 CFLAGS		+= $(VERSION_DEFINES) $(NXMESH_INCLUDES)
 CXXFLAGS	+= $(VERSION_DEFINES) $(NXMESH_INCLUDES)

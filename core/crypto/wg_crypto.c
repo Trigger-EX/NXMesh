@@ -13,8 +13,8 @@ bool crypto_equal(const void *a, const void *b, size_t size) {
 }
 
 /* The primitives themselves, compiled as one unit. */
-#include "crypto/refc/blake2s.c"
-#include "crypto/refc/chacha20.c"
-#include "crypto/refc/poly1305-donna.c"
-#include "crypto/refc/chacha20poly1305.c"
-#include "crypto/refc/x25519.c"
+#include "refc/blake2s.c"
+#include "refc/chacha20.c"
+#include "refc/poly1305-donna.c"
+#include "refc/chacha20poly1305.c"
+#include "refc/x25519.c"

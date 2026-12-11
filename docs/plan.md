@@ -24,12 +24,15 @@ Atmosphère consoles, with a transport that hides packet loss and avoids relays.
     `bsd:u` traced with socket options and payload heads, `ldn:m` monitor in
     nxdbg, and decoders (`nxdbg ldn`, `ldn_trace`, `ldn_monitor`). Use it to
     record what SSBU's real local wireless session looks like before step 7.
-12. [prototype] WireGuard hub mode (`wg/`, findings in `docs/wireguard.md`).
+12. [done, unverified on hardware] Encryption (protocol v2): WireGuard's
+    handshake and transport for the console-server link and end to end between
+    players, server key file plus one `server_key` line per player, per-boot
+    console keys (`core/src/noise.c`, `core/crypto/`, [security.md](security.md)).
 
 ## Verification
 
 - `make test` on a PC: simulator + real-socket end-to-end.
 - `make -C sysmodule` with devkitA64: sysmodule builds and packs `out/sd`.
-- On hardware: two consoles, same `server` and `lobby`, SSBU local wireless.
+- On hardware: two consoles, same `server`, `server_key` and `lobby`, SSBU local wireless.
   With nxdbg on each console: `nxdbg config log=yes trace=yes`, `nxdbg reboot`,
   start the session, then `nxdbg trace` and `nxdbg status`.

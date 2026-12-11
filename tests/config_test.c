@@ -31,16 +31,6 @@ int main(void) {
     CHECK(!c.observe && c.internet);
     parse(&c, "server=a:99999\nredundancy=9\nlobby=0123456789012345678901234567890123456789\nnonsense\n=\nmode");
     CHECK(c.node.server_port == NXM_DEFAULT_PORT && c.node.redundancy == NXM_REDUNDANCY_AUTO && strlen(c.node.lobby) == NXM_LOBBY_SIZE - 1);
-    /* WireGuard prototype keys */
-    parse(&c, "mode=internet\nserver=10.77.0.1\nwg_private_key = yAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=\n"
-              "wg_hub_public_key=HIgo9xNzJMWLKASShiTqIybxZ0U3wGLiUeJ1PKf8ykw=\nwg_endpoint=hub.example.org:51000\n"
-              "wg_address=10.77.0.2/24\n");
-    CHECK(c.internet && c.node.wg_enabled && c.node.wg_endpoint_port == 51000);
-    CHECK(!strcmp(c.node.wg_endpoint_host, "hub.example.org"));
-    CHECK(c.node.wg.address == 0x0A4D0002u && c.node.wg.allowed_net == 0x0A4D0000u && c.node.wg.allowed_mask == 0xFFFFFF00u);
-    CHECK(c.node.wg.private_key[0] == 0xc8 && c.node.wg.hub_public_key[31] == 0x4c && c.node.wg.persistent_keepalive_s == 25);
-    parse(&c, "wg_private_key=short\nwg_hub_public_key=HIgo9xNzJMWLKASShiTqIybxZ0U3wGLiUeJ1PKf8ykw=\nwg_endpoint=h\nwg_address=10.0.0.2\n");
-    CHECK(!c.node.wg_enabled && c.node.wg_endpoint_port == 51820 && c.node.wg.allowed_mask == 0xFFFFFFFFu);
     char big[4096];
     memset(big, 'x', sizeof(big));
     nxm_config_defaults(&c);

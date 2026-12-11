@@ -19,7 +19,8 @@ extern "C" {
 
 #define NXM_MAGIC0 0x4E /* 'N' */
 #define NXM_MAGIC1 0x58 /* 'X' */
-#define NXM_VERSION 1
+/* 2: every packet inside a WireGuard-protocol session (nxm/noise.h) */
+#define NXM_VERSION 2
 #define NXM_HDR_SIZE 8
 
 #define NXM_MAX_NODES 8
@@ -57,6 +58,7 @@ enum nxm_type {
     NXM_T_STATE_ACK = 13,
     NXM_T_ERR = 14,
     NXM_T_RELAY = 15,
+    NXM_T_KEYS = 16, /* the room members' public keys, alongside STATE */
     /* peer <-> peer (directly, or wrapped in RELAY) */
     NXM_T_PUNCH = 32,
     NXM_T_DATA = 33,

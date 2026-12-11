@@ -17,6 +17,9 @@ mode, which has less built-in delay, work across the internet:
   (UDP hole punching, with a relay fallback when two routers refuse);
 - every packet also carries copies of the previous one to three, so a lost
   packet is usually recovered from the next one instead of causing a stutter.
+- everything is encrypted with WireGuard's protocol: the link to the server,
+  and each pair of players end to end, even when the server relays. See
+  [docs/security.md](docs/security.md).
 
 **This is not rollback netcode.** Rollback needs the game to save and re-run
 its own simulation several times per frame; that cannot be bolted on to SSBU
@@ -39,7 +42,6 @@ no console to run it on. See [Known unknowns](#known-unknowns).
 | `tools/nxmesh-peer` | Fake "game" for testing a server or a network path from a PC |
 | `sysmodule/nxdbg`, `tools/nxdbg` | USB debug bridge: screenshots, virtual controller, SD files and socket traces, with an MCP server so Claude can drive the console. See [tools/nxdbg](tools/nxdbg/README.md) |
 | `tests/` | Deterministic network simulator tests and a real-socket end-to-end test |
-| `wg/` | Prototype: WireGuard client so consoles can join one VPN hub instead. See [docs/wireguard.md](docs/wireguard.md) |
 
 ## Running the server
 
@@ -55,6 +57,19 @@ make
 ./build/nxmesh-server --port 11453
 ```
 
+On first start the server creates `server.key` next to itself and prints its
+public key:
+
+```
+server_key = 3sBjm1NH2vUazUv/J+Eme0J4NEaDWdxwF2vvYECBJjo=   (players put this line in config/nxmesh/config.ini)
+```
+
+Give that line to every player, once. It stays the same across restarts as
+long as `server.key` is kept. Keep `server.key` private: anyone who has it can
+pose as your server. `--key FILE` picks another location, and `--print-key`
+prints just the public key and exits. The file uses WireGuard's format (`wg genkey`
+output works, and `wg pubkey < server.key` gives the same public key).
+
 ## Installing on the Switch
 
 1. Remove ldn_mitm if you have it: delete `atmosphere/contents/4200000000000010`
@@ -66,6 +81,7 @@ make
    ```ini
    mode = internet
    server = your.server.example:11453
+   server_key = 3sBjm1NH2vUazUv/J+Eme0J4NEaDWdxwF2vvYECBJjo=
    lobby = friends-only-code
    ; redundancy = auto     (auto, or 0-3 copies of earlier packets)
    ; force_relay = no      (yes: always go through the server)
@@ -73,7 +89,9 @@ make
    ; trace = no            (yes: record the game's ldn:u and socket calls, see below)
    ```
 
-   Players only see rooms from others using the same `lobby` text.
+   `server_key` is the line the server printed. Players only see rooms from
+   others using the same `lobby` text. Consoles make their own keys at every
+   boot, so there is nothing else to set up or register.
 4. Reboot. In the game, use **local wireless** as if you were in the same room.
    For SSBU: Smash, Local Wireless. One player creates the arena, the others
    find it in the list.
@@ -100,8 +118,12 @@ Output is in `sysmodule/out/sd/`.
 make test
 ```
 
-Runs the simulator tests (NAT types, loss, reordering, server restarts, fuzzed
-packets) and an end-to-end test with real UDP sockets on loopback.
+Runs the encryption engine tests, the simulator tests (NAT types, loss,
+reordering, server restarts, fuzzed packets, eavesdropping, impersonation and
+replay) and an end-to-end test with real UDP sockets on loopback.
+
+`make test-wg-interop` (needs root and `wireguard-go`) checks the encryption
+engine against the official WireGuard implementation, in both roles.
 
 Measured in those tests, with 60 packets per second per player:
 

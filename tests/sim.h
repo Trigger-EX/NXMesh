@@ -56,6 +56,7 @@ typedef struct sim_node {
     int n_closed, last_close_reason, n_updated;
     sim_rx rx[SIM_MAX_RX];
     int n_rx;
+    uint64_t rng; /* deterministic "CSPRNG" for the node's keys */
 } sim_node;
 
 typedef struct {
@@ -78,12 +79,25 @@ typedef struct sim {
     sim_event *events;
     int n_events;
     uint64_t pkts_sent, pkts_lost, pkts_filtered;
+    const uint8_t *client_server_key; /* if set, the next clients are given this server key instead */
+    uint8_t srv_key[32]; /* the server's private key: kept across restarts, like its key file */
+    /* eavesdropper: counts datagrams on the wire that contain this pattern */
+    uint8_t watch[16];
+    size_t watch_len;
+    uint64_t watch_hits, wire_pkts;
+    /* optional tap on every datagram put on the wire */
+    void (*tap)(struct sim *s, nxm_addr from, nxm_addr to, const uint8_t *data, size_t len);
 } sim;
 
 void sim_init(sim *s, uint64_t seed);
 void sim_free(sim *s);
+/* (Re)start the server with its usual key; send/user as for nxm_srv_cfg. */
+void sim_server_restart(sim *s, uint64_t seed, nxm_srv_send_fn send, void *user);
+void sim_random(void *user, uint8_t *out, size_t len); /* user: a uint64_t state */
 sim_node *sim_add_client(sim *s, enum sim_nat nat, int nat_id, const char *lobby, uint8_t redundancy);
 void sim_run(sim *s, uint64_t duration_us);
+/* An attacker on the path puts a datagram on the wire (not tapped). */
+void sim_inject(sim *s, nxm_addr from, nxm_addr to, const uint8_t *data, size_t len);
 double sim_frand(sim *s);
 
 #endif

@@ -6,16 +6,31 @@ sysmodule's node runtime plus a fake 60 Hz game) and checks what the "games"
 actually received.
 """
 import json
+import shutil
 import os
 import socket
 import subprocess
+import struct
 import sys
+import tempfile
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SERVER = os.path.join(ROOT, "build", "nxmesh-server")
 PEER = os.path.join(ROOT, "build", "nxmesh-peer")
 failures = 0
+KEYDIR = tempfile.mkdtemp(prefix="nxm-e2e-")
+KEY = os.path.join(KEYDIR, "server.key")
+SERVER_PUB = None
+
+
+def server_pub():
+    global SERVER_PUB
+    if SERVER_PUB is None:
+        # the first call creates the key file; every server in the run reuses it
+        SERVER_PUB = subprocess.run([SERVER, "--key", KEY, "--print-key"], capture_output=True, text=True,
+                                    check=True).stdout.strip()
+    return SERVER_PUB
 
 
 def check(cond, msg):
@@ -33,15 +48,16 @@ def free_port():
     return port
 
 
-def run_room(name, n_peers, duration, extra=(), lobby="e2e"):
+def run_room(name, n_peers, duration, extra=(), lobby="e2e", key=None):
     print(name)
     port = free_port()
-    server = subprocess.Popen([SERVER, "--port", str(port), "--bind", "127.0.0.1"], stdout=subprocess.DEVNULL)
+    server = subprocess.Popen([SERVER, "--port", str(port), "--bind", "127.0.0.1", "--key", KEY], stdout=subprocess.DEVNULL)
     time.sleep(0.2)
     procs = []
     try:
         for i in range(n_peers):
-            cmd = [PEER, "--server", f"127.0.0.1:{port}", "host" if i == 0 else "join", "--lobby", lobby,
+            cmd = [PEER, "--server", f"127.0.0.1:{port}", "--server-key", key or server_pub(),
+                   "host" if i == 0 else "join", "--lobby", lobby,
                    "--local-ip", f"127.0.{10 + i}.1", "--duration", str(duration), "--players", str(n_peers),
                    "--name", f"p{i}", "--quiet", *extra]
             procs.append(subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))
@@ -106,6 +122,37 @@ def main():
             check(p["path"] == "relay", f"path {p['path']}")
             check(p["received"] >= r["sent"] - 3, f"relay delivered {p['received']}/{r['sent']}")
             check(p["relayed"] >= r["sent"] - 30, f"data went through the relay ({p['relayed']}/{r['sent']})")
+
+    # 4. security: a wrong server key gets nowhere; an old plaintext client is told to update
+    print("wrong server key, old client")
+    port = free_port()
+    server = subprocess.Popen([SERVER, "--port", str(port), "--bind", "127.0.0.1", "--key", KEY], stdout=subprocess.DEVNULL)
+    try:
+        time.sleep(0.2)
+        wrong = subprocess.run(["wg", "genkey"], capture_output=True, text=True).stdout.strip() if shutil.which("wg") else None
+        if not wrong:
+            wrong = "hSDwCYkwp1R0i33ctD73Wg2/Og0mOBr066SpjqqbTmo="
+        r = subprocess.run([PEER, "--server", f"127.0.0.1:{port}", "--server-key", wrong, "host", "--quiet",
+                            "--duration", "1"], capture_output=True, text=True, timeout=30)
+        check(r.returncode != 0 and "could not reach the server" in r.stderr, f"wrong key must fail: {r.stderr[-200:]}")
+        # a protocol v1 HELLO in the clear: magic, version 1, type HELLO, padded to 56 bytes
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.settimeout(2)
+        s.sendto(b"NX" + bytes([1, 1]) + struct.pack("<I", 0) + bytes(48), ("127.0.0.1", port))
+        try:
+            d, _ = s.recvfrom(2048)
+            check(d[:4] == b"NX" + bytes([2, 14]) and d[8] == 9, f"old client gets ERR version, got {d!r}")
+            check(len(d) < 56, "answer smaller than the request")
+        except socket.timeout:
+            check(False, "old client got no answer")
+        # junk and replays are ignored, the server stays up
+        for i in range(200):
+            s.sendto(os.urandom(i % 180), ("127.0.0.1", port))
+        check(server.poll() is None, "server survived junk")
+    finally:
+        server.terminate()
+        server.wait()
+    shutil.rmtree(KEYDIR, ignore_errors=True)
 
     print("e2e: %s" % ("FAILED (%d)" % failures if failures else "all passed"))
     sys.exit(1 if failures else 0)

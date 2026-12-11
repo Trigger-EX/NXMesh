@@ -272,6 +272,11 @@ namespace ams::mitm::ldn {
             return ResultDeviceNotAvailable;
         }
         LogFormat("nxmesh: tunnel on udp port %u, server %s:%u, lobby '%s'", g_node.tunnel_port, cfg.server_host, cfg.server_port, cfg.lobby);
+        {
+            bool has_key = false;
+            for (size_t i = 0; i < sizeof(cfg.server_key); i++) has_key |= cfg.server_key[i] != 0;
+            if (!has_key) LogFormat("nxmesh: no server_key in config.ini; ask the server host for it");
+        }
 
         g_pump_stop = false;
         g_pending_update = false;

@@ -32,6 +32,13 @@ static void push_event(sim *s, uint64_t at, nxm_addr from, nxm_addr to, int to_n
         fprintf(stderr, "\n");
         abort();
     }
+    if (to_node != -3) {
+        s->wire_pkts++;
+        if (s->watch_len)
+            for (size_t i = 0; i + s->watch_len <= len; i++)
+                if (!memcmp(data + i, s->watch, s->watch_len)) { s->watch_hits++; break; }
+        if (s->tap) s->tap(s, from, to, data, len);
+    }
     sim_event *e = &s->events[s->n_events++];
     e->at_us = at;
     e->order = s->order++;
@@ -115,6 +122,13 @@ static void client_send(void *user, nxm_addr to, const uint8_t *data, size_t len
     else push_event(s, at, src, to, -2, data, len);
 }
 
+void sim_inject(sim *s, nxm_addr from, nxm_addr to, const uint8_t *data, size_t len) {
+    void (*tap)(struct sim *, nxm_addr, nxm_addr, const uint8_t *, size_t) = s->tap;
+    s->tap = NULL;
+    push_event(s, s->now_us + 1000, from, to, nxm_addr_eq(to, s->srv_addr) ? -1 : -2, data, len);
+    s->tap = tap;
+}
+
 static void client_deliver(void *user, int src_slot, uint16_t sport, uint16_t dport, bool broadcast, const uint8_t *data, size_t len) {
     sim_node *n = user;
     if (n->n_rx >= SIM_MAX_RX) return;
@@ -142,6 +156,50 @@ static void server_send(void *user, nxm_addr to, const uint8_t *data, size_t len
     push_event(s, s->now_us + 2000, s->srv_addr, to, -2, data, len);
 }
 
+void sim_random(void *user, uint8_t *out, size_t len) {
+    uint64_t *st = user;
+    for (size_t i = 0; i < len; i += 8) {
+        uint64_t r = nxm_rand64(st);
+        for (size_t k = 0; k < 8 && i + k < len; k++) out[i + k] = (uint8_t)(r >> (8 * k));
+    }
+}
+
+static sim *g_tai_sim; /* the clock the TAI64N callbacks read */
+
+static void sim_tai64n(void *user, uint8_t out[12]) {
+    (void)user;
+    uint64_t now = g_tai_sim ? g_tai_sim->now_us : 0;
+    uint64_t sec = 0x400000000000000aull + 1700000000ull + now / 1000000;
+    uint32_t ns = (uint32_t)(now % 1000000) * 1000;
+    for (int i = 0; i < 8; i++) out[i] = (uint8_t)(sec >> (56 - 8 * i));
+    for (int i = 0; i < 4; i++) out[8 + i] = (uint8_t)(ns >> (24 - 8 * i));
+}
+
+static uint64_t g_srv_rng;
+static void srv_random(void *user, uint8_t *out, size_t len) {
+    (void)user;
+    sim_random(&g_srv_rng, out, len);
+}
+
+void sim_server_restart(sim *s, uint64_t seed, nxm_srv_send_fn send, void *user) {
+    nxm_srv_cfg cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    memcpy(cfg.private_key, s->srv_key, 32);
+    cfg.seed = seed;
+    cfg.send = send;
+    cfg.random = srv_random;
+    cfg.tai64n = sim_tai64n;
+    cfg.user = user;
+    g_srv_rng = seed ^ 0x5EC0;
+    g_tai_sim = s;
+    nxm_server_init(s->srv, &cfg);
+}
+
+static void node_random(void *user, uint8_t *out, size_t len) {
+    sim_node *n = user;
+    sim_random(&n->rng, out, len);
+}
+
 void sim_init(sim *s, uint64_t seed) {
     memset(s, 0, sizeof(*s));
     s->rng = seed;
@@ -150,7 +208,8 @@ void sim_init(sim *s, uint64_t seed) {
     s->srv_addr.port = 11453;
     s->srv = malloc(sizeof(*s->srv));
     s->events = malloc(sizeof(sim_event) * SIM_MAX_EVENTS);
-    nxm_server_init(s->srv, seed ^ 0x1234, server_send, NULL, s);
+    sim_random(&s->rng, s->srv_key, 32);
+    sim_server_restart(s, seed ^ 0x1234, server_send, s);
 }
 
 void sim_free(sim *s) {
@@ -179,8 +238,10 @@ sim_node *sim_add_client(sim *s, enum sim_nat nat, int nat_id, const char *lobby
     cfg.lan = n->priv;
     cfg.redundancy = redundancy;
     cfg.seed = nxm_rand64(&s->rng);
+    n->rng = nxm_rand64(&s->rng);
+    memcpy(cfg.server_key, s->client_server_key ? s->client_server_key : nxm_server_pubkey(s->srv), 32);
     strncpy(cfg.lobby, lobby, NXM_LOBBY_SIZE - 1);
-    nxm_client_cbs cb = {n, client_send, client_deliver, client_event};
+    nxm_client_cbs cb = {n, client_send, client_deliver, client_event, node_random, sim_tai64n};
     nxm_client_init(&n->cli, &cfg, &cb);
     nxm_client_start(&n->cli, s->now_us);
     return n;
