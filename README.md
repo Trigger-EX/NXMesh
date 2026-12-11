@@ -79,8 +79,10 @@ git pull --ff-only && make && sudo systemctl restart nxmesh-server
 
 ### Watching who connects
 
-The server prints one timestamped line per event, so `tail -f` on its output
-is a live log:
+The server prints one timestamped line per event, so following its output is
+a live log. Under systemd that is `journalctl -u nxmesh-server -f -o cat`
+(`-o cat` drops the journal's own timestamp prefix); when it runs by hand
+with output redirected to a file, `tail -f` that file:
 
 ```
 2026-12-11 02:41:08.846 HELLO   new client b962d000 from 203.0.113.5:52381, lan 192.168.1.20:11452, lobby 'test' (1 client now)
