@@ -1,0 +1,27 @@
+diff --git a/libstratosphere/source/sf/cmif/sf_cmif_service_dispatch.cpp b/libstratosphere/source/sf/cmif/sf_cmif_service_dispatch.cpp
+index 7013f98f..aef0c055 100644
+--- a/libstratosphere/source/sf/cmif/sf_cmif_service_dispatch.cpp
++++ b/libstratosphere/source/sf/cmif/sf_cmif_service_dispatch.cpp
+@@ -138,7 +138,21 @@ namespace ams::sf::cmif {
+ 
+         /* If we didn't find a handler, forward the request. */
+         if (cmd_handler == nullptr) {
+-            R_RETURN(ctx.session->ForwardRequest(ctx));
++            /* nxmesh: copy handles the client sent come to us as our own handles,
++             * and forwarding gives the real service its own copies. Nothing
++             * closed ours, so e.g. the transfer memory of bsd:u RegisterClient
++             * stayed referenced after the game released it, and the game's next
++             * nn::socket::Initialize aborted with 2001-0106. Close them. */
++            os::NativeHandle copied[8];
++            const size_t num_copied = std::min<size_t>(ctx.request.meta.num_copy_handles, sizeof(copied) / sizeof(copied[0]));
++            for (size_t i = 0; i < num_copied; i++) {
++                copied[i] = ctx.request.data.copy_handles[i];
++            }
++            const Result forward_result = ctx.session->ForwardRequest(ctx);
++            for (size_t i = 0; i < num_copied; i++) {
++                os::CloseNativeHandle(copied[i]);
++            }
++            R_RETURN(forward_result);
+         }
+ 
+         /* Invoke handler. */

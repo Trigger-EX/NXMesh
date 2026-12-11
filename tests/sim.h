@@ -40,6 +40,7 @@ typedef struct {
     bool broadcast;
     uint16_t len;
     uint32_t tag; /* first 4 payload bytes */
+    uint32_t tail; /* last 4 payload bytes */
     uint64_t at_us;
 } sim_rx;
 
@@ -78,6 +79,7 @@ typedef struct sim {
     sim_event *events;
     int n_events;
     uint64_t pkts_sent, pkts_lost, pkts_filtered;
+    size_t max_client_tx; /* largest datagram a client put on the wire */
 } sim;
 
 void sim_init(sim *s, uint64_t seed);

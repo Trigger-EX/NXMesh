@@ -24,9 +24,11 @@ from outside on real hardware. What nxmesh gives you is the lowest-delay mode
 the game ships with, on the shortest network path, with loss concealment.
 Lag you feel is then mostly the real distance between the players.
 
-**Status: untested on real hardware.** The protocol core, server and PC node
-are covered by automated tests. The Switch sysmodule compiles, but I have had
-no console to run it on. See [Known unknowns](#known-unknowns).
+**Status: works on real hardware.** Two Switches in different homes have played
+SSBU matches through it (firmware 21.2.0, Atmosphère 1.12.1), with
+a Raspberry Pi as the server. Measured in that session: about 44 ms round trip
+between the consoles, 0.1 to 0.5% packet loss before redundancy. See
+[Tested on hardware](#tested-on-hardware) for what has and has not been checked.
 
 ## Parts
 
@@ -42,40 +44,77 @@ no console to run it on. See [Known unknowns](#known-unknowns).
 
 ## Running the server
 
-Anyone can host it: a cheap VPS, or a home PC with UDP port 11453 forwarded.
-All players must point at the same server. It only carries game traffic when
-two players cannot reach each other directly.
+Anyone can host it: a cheap VPS, or a Raspberry Pi or PC at home. All players
+must point at the same server. It carries game traffic only when two players
+cannot reach each other directly, which with home routers is often.
 
 ```bash
 make
 ```
 
 ```bash
-./build/nxmesh-server --port 11453
+./build/nxmesh-server --port 11453 --verbose
+```
+
+To keep it running across reboots, use the systemd unit in
+[`server/nxmesh-server.service`](server/nxmesh-server.service) (edit the user
+and paths in it first):
+
+```bash
+sudo cp server/nxmesh-server.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now nxmesh-server
+```
+
+**Hosting at home:** forward **UDP** port 11453 on your router to the server
+(TCP is not used), and give the server a fixed LAN address. Prefer a wired
+connection for it. Players outside your home use your public IP; see the next
+section for what consoles inside your home use.
+
+To update:
+
+```bash
+git pull --ff-only && make && sudo systemctl restart nxmesh-server
 ```
 
 ## Installing on the Switch
 
+Needs **Atmosphère 1.12 or newer** (any firmware it supports). On older
+Atmosphère the sysmodule does not start, and the game falls back to the real
+radio: entering local wireless then drops the console off Wi-Fi. Updating
+Atmosphère does not require a firmware update.
+
 1. Remove ldn_mitm if you have it: delete `atmosphere/contents/4200000000000010`
    from the SD card. nxmesh replaces it and keeps its LAN-play behaviour when
    internet mode is off.
-2. Copy the contents of `sysmodule/out/sd/` to the root of the SD card.
-3. Create `config/nxmesh/config.ini` on the SD card:
+2. Copy the package to the root of the SD card. A release package
+   (`nxmesh-vX.7z`) holds `atmosphere/contents/4200000000000010/` and a
+   commented `config/nxmesh/config.ini`. From a build, copy `sysmodule/out/sd/`.
+3. Edit `config/nxmesh/config.ini`:
 
    ```ini
    mode = internet
-   server = your.server.example:11453
+   server = 203.0.113.7:11453
    lobby = friends-only-code
+   log = no
+   trace = yes
    ; redundancy = auto     (auto, or 0-3 copies of earlier packets)
    ; force_relay = no      (yes: always go through the server)
-   ; log = no              (yes: write sdmc:/nxmesh.log)
-   ; trace = no            (yes: record the game's ldn:u and socket calls, see below)
    ```
 
-   Players only see rooms from others using the same `lobby` text.
-4. Reboot. In the game, use **local wireless** as if you were in the same room.
-   For SSBU: Smash, Local Wireless. One player creates the arena, the others
-   find it in the list.
+   - `server`: players outside the server's home use its **public** IP or
+     hostname. A console on the **same home network** as the server must use
+     the server's **LAN** address (e.g. `192.168.10.11:11453`): most home
+     routers do not loop traffic for their own public IP back inside, and the
+     game then shows "A communication error has occurred" on Create Arena.
+   - `lobby`: players only see rooms from others with exactly the same text
+     (case-sensitive).
+   - `log = yes` writes about 100 lines a second to `sdmc:/nxmesh.log`; keep it
+     off unless debugging. `trace = yes` is cheap and records the per-peer
+     stats below.
+4. Reboot (the config is read at boot). In the game, use **local wireless** as
+   if you were in the same room. For SSBU: Smash, Local Wireless. One player
+   creates the arena, the others find it in the list.
 
 Without a config file, or with `mode = lan`, it behaves like stock ldn_mitm.
 
@@ -108,7 +147,11 @@ git submodule update --init --recursive
 make -C sysmodule
 ```
 
-Output is in `sysmodule/out/sd/`.
+Output is in `sysmodule/out/sd/`. The build first applies the fixes in
+`sysmodule/patches/` to the Atmosphere-libs submodule. With a newer GCC than
+Atmosphere-libs expects, its `-Werror` can trip on new warnings in code we do
+not own; build with the devkitPro version it targets, or drop `-Werror` from
+`Atmosphere-libs/config/templates/stratosphere.mk` locally.
 
 ## Tests
 
@@ -140,21 +183,39 @@ The sysmodule sits in front of two system services for the running game:
   tunnels it to the right player. Incoming packets take the reverse path, and
   the source address is rewritten so the game sees the virtual one.
 
+## Tested on hardware
+
+Checked on real consoles (firmware 21.2.0, Atmosphère 1.12.1, SSBU):
+
+- The socket redirection over `127.0.0.1` between the game and the sysmodule
+  works, and SSBU accepts the virtual `10.13.0.x` addresses.
+- Creating, finding and joining arenas, and full matches, between two homes,
+  through the relay; also against a PC running `tools/nxmesh-peer`.
+- Changing Wi-Fi or losing the server while the game is open gives the game an
+  ordinary disconnect. (Earlier builds froze the console here.)
+- After a "communication error", re-entering local wireless works. (Earlier
+  builds made SSBU crash with 2001-0106 there.)
+- Game datagrams over 1100 bytes are sent as two halves: one player's router
+  corrupted the UDP checksum of every packet near 1500 bytes, which made his
+  lobby impossible to join.
+
+Lag is then mostly the real path between the players: in the test above, 40 of
+the 44 ms round trip was the remote player's connection, with his Wi-Fi adding
+20 ms swings. Wired connections help more than anything in nxmesh can.
+
 ## Known unknowns
 
-These could not be checked without a console, and are the first things to look
-at if it does not work:
+Still unchecked:
 
-- Whether the Switch network stack delivers UDP over `127.0.0.1` between the
-  game and the sysmodule. The whole socket redirection depends on it.
-- Whether the game accepts an address from `ldn:u` that differs from the real
-  interface address.
 - Only UDP `SendTo`/`RecvFrom`/`Bind`/`Connect`/`GetPeerName` are translated.
   Games that use `SendMMsg`/`RecvMMsg` or TCP for local play will not work yet.
 - The sysmodule uses about 3.8 MB of system memory, more than stock ldn_mitm,
   because the size of a buffer the socket service requires could not be
   measured and was set generously (`PointerBufferSize` in `ldnmitm_main.cpp`).
-  If the console fails to boot with it installed, that is the first suspect.
+  It boots fine on the console above.
+- Direct (hole-punched) paths between two real homes: the test session went
+  through the relay. On the same LAN the relay costs only a few ms.
+- Games other than SSBU.
 - While internet mode is configured, every game's sockets pass through the
   sysmodule, not only local wireless sessions. Set `mode = lan` to rule it out
   when another game misbehaves.
@@ -168,7 +229,7 @@ Set `log = yes`, reproduce, and look at `sdmc:/nxmesh.log`.
 With `trace = yes`, the sysmodule also records every socket call the game makes
 to `sdmc:/nxmesh-trace.log`, and whether nxmesh rewrote it. Each second it
 writes per-peer stats (path, RTT, loss) to `sdmc:/nxmesh-stats.txt`. Between
-them they answer the first and third questions above. The
+them they show what the game does and how each peer path performs. The
 [nxdbg](tools/nxdbg/README.md) USB bridge reads and analyses both, and lets an
 agent run the whole loop: change the config, reboot, open local wireless,
 read the results. The game's local wireless calls (`ldn:u`) and what was
