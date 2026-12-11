@@ -6,6 +6,9 @@
 #define CLIENT_INDEX_BITS 10
 #define CLIENT_INDEX_MASK ((1u << CLIENT_INDEX_BITS) - 1)
 
+#if defined(__GNUC__)
+__attribute__((unused))
+#endif
 static void slog(nxm_server *s, const char *fmt, ...) {
     if (!s->log) return;
     char buf[256];
@@ -15,6 +18,25 @@ static void slog(nxm_server *s, const char *fmt, ...) {
     va_end(ap);
     s->log(s->user, buf);
 }
+
+/* Operator event; free when nobody listens. */
+static void sev(nxm_server *s, nxm_srv_event_kind kind, nxm_addr from, const nxm_srv_client *c, uint32_t room, int slot,
+                int code, const char *what) {
+    if (!s->event) return;
+    nxm_srv_event ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.kind = kind;
+    ev.from = from;
+    ev.client = c ? c->id : 0;
+    ev.room = room;
+    ev.slot = slot;
+    ev.code = code;
+    ev.lobby = c ? c->lobby : NULL;
+    ev.what = what;
+    s->event(s->user, &ev);
+}
+
+void nxm_server_set_event_fn(nxm_server *s, nxm_srv_event_fn fn) { s->event = fn; }
 
 void nxm_server_init(nxm_server *s, uint64_t seed, nxm_srv_send_fn send, nxm_srv_log_fn log, void *user) {
     memset(s, 0, sizeof(*s));
@@ -154,7 +176,8 @@ static void room_destroy(nxm_server *s, nxm_srv_room *r, uint8_t reason, int exc
             client_closed(s, m, r->key, reason, now_us);
         }
     }
-    slog(s, "room %08x closed (reason %u)", r->key, reason);
+    nxm_addr none = {0, 0};
+    sev(s, NXM_SEV_ROOM_CLOSED, none, NULL, r->key, -1, reason, NULL);
     r->used = false;
     s->stats.rooms--;
 }
@@ -165,6 +188,7 @@ static void client_leave_room(nxm_server *s, nxm_srv_client *c, uint8_t host_rea
     if (c->room < 0) return;
     nxm_srv_room *r = &s->rooms[c->room];
     int ci = client_index(s, c);
+    sev(s, NXM_SEV_LEAVE, c->addr, c, r->key, c->slot, 0, NULL);
     if (c->slot == 0) {
         room_destroy(s, r, host_reason, ci, now_us);
         return;
@@ -230,14 +254,19 @@ static void on_hello(nxm_server *s, nxm_addr from, uint32_t session, nxm_rd *r, 
     nxm_rd_copy(r, lobby, NXM_LOBBY_SIZE);
     lobby[NXM_LOBBY_SIZE - 1] = 0;
     /* HELLO must be at least as big as WELCOME so we are useless as an amplifier */
-    if (r->err || r->len < 56) { s->stats.packets_bad++; return; }
+    if (r->err || r->len < 56) {
+        s->stats.packets_bad++;
+        sev(s, NXM_SEV_BAD, from, NULL, 0, -1, (int)r->len, "short HELLO");
+        return;
+    }
 
     nxm_srv_client *c = NULL;
-    bool resumed = false;
+    bool resumed = false, fresh = false;
     if (token != 0) {
         c = client_by_id(s, session);
         if (c && c->token == token) {
             resumed = true;
+            if (!nxm_addr_eq(c->addr, from)) sev(s, NXM_SEV_RESUME, from, c, 0, -1, 0, "new address");
             c->addr = from; /* NAT rebinding: follow the client */
         } else {
             c = NULL;
@@ -252,11 +281,17 @@ static void on_hello(nxm_server *s, nxm_addr from, uint32_t session, nxm_rd *r, 
     }
     if (!c) {
         c = client_alloc(s, from, now_us);
-        if (!c) { send_err(s, from, 0, NXM_E_SERVER_FULL); return; }
+        if (!c) {
+            sev(s, NXM_SEV_REFUSED, from, NULL, 0, -1, 0, "server full or too many clients from that address");
+            send_err(s, from, 0, NXM_E_SERVER_FULL);
+            return;
+        }
+        fresh = true;
     }
     c->last_rx_us = now_us;
     c->lan = lan;
     if (c->room < 0) memcpy(c->lobby, lobby, NXM_LOBBY_SIZE);
+    if (fresh) sev(s, NXM_SEV_HELLO, from, c, 0, -1, 0, NULL);
     send_welcome(s, c, resumed);
     /* a resumed member needs to learn the current endpoints again, and its
      * peers need to learn its new one */
@@ -273,6 +308,7 @@ static void on_scan(nxm_server *s, nxm_srv_client *c, nxm_rd *r) {
         if (!room->used || strncmp(room->lobby, c->lobby, NXM_LOBBY_SIZE) != 0) continue;
         if (nxm_scan_match(filter, room->netinfo)) match[n++] = i;
     }
+    sev(s, NXM_SEV_SCAN, c->addr, c, 0, -1, n, NULL);
     uint8_t buf[NXM_MAX_PACKET];
     for (int i = 0; i < (n ? n : 1); i++) {
         nxm_wr w;
@@ -294,7 +330,11 @@ static void on_create(nxm_server *s, nxm_srv_client *c, nxm_rd *r, uint64_t now_
     int ri = -1;
     for (int i = 0; i < NXM_SRV_MAX_ROOMS; i++)
         if (!s->rooms[i].used) { ri = i; break; }
-    if (ri < 0) { respond(s, c, req_id, NXM_T_CREATE, NXM_E_SERVER_FULL, 0); return; }
+    if (ri < 0) {
+        sev(s, NXM_SEV_CREATE_FAIL, c->addr, c, 0, -1, NXM_E_SERVER_FULL, "no free room");
+        respond(s, c, req_id, NXM_T_CREATE, NXM_E_SERVER_FULL, 0);
+        return;
+    }
     nxm_srv_room *room = &s->rooms[ri];
     memset(room, 0, sizeof(*room));
     room->used = true;
@@ -336,9 +376,9 @@ static void on_create(nxm_server *s, nxm_srv_client *c, nxm_rd *r, uint64_t now_
     c->room = ri;
     c->slot = 0;
     c->push_closed = false;
+    c->relayed_pkts = 0;
     s->stats.rooms++;
-    slog(s, "room %08x created by %08x lcid %016llx lobby '%s'", room->key, c->id,
-         (unsigned long long)nxm_get64(out + NXM_NI_LCID), room->lobby);
+    sev(s, NXM_SEV_CREATE, c->addr, c, room->key, 0, out[NXM_NI_NODE_COUNT_MAX], NULL);
     respond(s, c, req_id, NXM_T_CREATE, NXM_OK, room->key);
     mark_push(s, c, now_us);
 }
@@ -378,21 +418,32 @@ static void on_join(nxm_server *s, nxm_srv_client *c, nxm_rd *r, uint64_t now_us
             break;
         }
     }
-    if (!room) { respond(s, c, req_id, NXM_T_JOIN, NXM_E_NO_ROOM, 0); return; }
+    if (!room) {
+        sev(s, NXM_SEV_JOIN_FAIL, c->addr, c, 0, -1, NXM_E_NO_ROOM, "no such room");
+        respond(s, c, req_id, NXM_T_JOIN, NXM_E_NO_ROOM, 0);
+        return;
+    }
     if (room->netinfo[NXM_NI_ACCEPT_POLICY] == NXM_POLICY_REJECT_ALL) {
+        sev(s, NXM_SEV_JOIN_FAIL, c->addr, c, room->key, -1, NXM_E_REJECTED, "host is not accepting");
         respond(s, c, req_id, NXM_T_JOIN, NXM_E_REJECTED, 0);
         return;
     }
     int slot = -1;
     for (int i = 1; i < room->netinfo[NXM_NI_NODE_COUNT_MAX]; i++)
         if (room->members[i] < 0) { slot = i; break; }
-    if (slot < 0) { respond(s, c, req_id, NXM_T_JOIN, NXM_E_FULL, 0); return; }
+    if (slot < 0) {
+        sev(s, NXM_SEV_JOIN_FAIL, c->addr, c, room->key, -1, NXM_E_FULL, "room full");
+        respond(s, c, req_id, NXM_T_JOIN, NXM_E_FULL, 0);
+        return;
+    }
     room->members[slot] = client_index(s, c);
     room_set_node(room, slot, c, username, lcv);
     room_recount(room);
     c->room = (int)(room - s->rooms);
     c->slot = slot;
     c->push_closed = false;
+    c->relayed_pkts = 0;
+    sev(s, NXM_SEV_JOIN, c->addr, c, room->key, slot, room->netinfo[NXM_NI_NODE_COUNT], NULL);
     respond(s, c, req_id, NXM_T_JOIN, NXM_OK, (uint32_t)slot);
     room_push_all(s, room, now_us);
 }
@@ -414,8 +465,11 @@ static void on_relay(nxm_server *s, nxm_srv_client *c, nxm_rd *r) {
     uint8_t src_slot = nxm_rd_u8(&ir), dst_slot = nxm_rd_u8(&ir);
     if (ir.err || (type != NXM_T_DATA && type != NXM_T_PUNCH) || key != room->key || src_slot != c->slot || dst_slot != dst) {
         s->stats.packets_bad++;
+        sev(s, NXM_SEV_BAD, c->addr, c, room->key, c->slot, (int)inner_len, "relay packet does not match its room");
         return;
     }
+    if (c->relayed_pkts++ == 0) sev(s, NXM_SEV_RELAY, c->addr, c, room->key, dst, 0, NULL);
+    c->last_relay_us = c->last_rx_us;
     s->stats.relayed_packets++;
     s->stats.relayed_bytes += inner_len;
     s->send(s->user, s->clients[room->members[dst]].addr, inner, inner_len);
@@ -428,8 +482,13 @@ void nxm_server_on_packet(nxm_server *s, nxm_addr from, const uint8_t *data, siz
     uint8_t ver = 0;
     int type = nxm_rd_hdr(&r, &session, &ver);
     s->stats.packets_in++;
-    if (type < 0) { s->stats.packets_bad++; return; }
+    if (type < 0) {
+        s->stats.packets_bad++;
+        sev(s, NXM_SEV_BAD, from, NULL, 0, -1, (int)len, "not an nxmesh packet");
+        return;
+    }
     if (ver != NXM_VERSION) {
+        sev(s, NXM_SEV_VERSION, from, NULL, 0, -1, ver, NULL);
         if (type == NXM_T_HELLO && len >= 56) send_err(s, from, session, NXM_E_VERSION);
         return;
     }
@@ -439,6 +498,9 @@ void nxm_server_on_packet(nxm_server *s, nxm_addr from, const uint8_t *data, siz
     if (!c || !nxm_addr_eq(c->addr, from)) {
         /* unknown session or moved endpoint: ask for a HELLO. The reply is
          * smaller than anything that can trigger it. */
+        nxm_srv_client named = {0};
+        named.id = session;
+        sev(s, NXM_SEV_NEED_HELLO, from, session ? &named : NULL, 0, -1, type, c ? "known session from a new address" : NULL);
         if (type != NXM_T_RELAY) send_err(s, from, session, NXM_E_NEED_HELLO);
         return;
     }
@@ -490,6 +552,7 @@ void nxm_server_on_packet(nxm_server *s, nxm_addr from, const uint8_t *data, siz
         }
         default:
             s->stats.packets_bad++;
+            sev(s, NXM_SEV_BAD, from, c, 0, -1, type, "unknown message type");
             break;
     }
 }
@@ -500,7 +563,8 @@ void nxm_server_tick(nxm_server *s, uint64_t now_us) {
         nxm_srv_client *c = &s->clients[i];
         if (!c->used) continue;
         if (now_us - c->last_rx_us > NXM_SRV_CLIENT_TIMEOUT_US) {
-            slog(s, "client %08x timed out", c->id);
+            sev(s, NXM_SEV_TIMEOUT, c->addr, c, c->room >= 0 ? s->rooms[c->room].key : 0, c->room >= 0 ? c->slot : -1,
+                (int)((now_us - c->last_rx_us) / 1000000ull), NULL);
             client_free(s, c, now_us);
             continue;
         }

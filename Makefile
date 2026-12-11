@@ -18,8 +18,8 @@ all: $(BUILD)/nxmesh-server $(BUILD)/nxmesh-peer
 $(BUILD):
 	@mkdir -p $(BUILD)
 
-$(BUILD)/nxmesh-server: server/main.c core/src/server.c $(HEADERS) | $(BUILD)
-	$(CC) $(CFLAGS) $(WARN) $(INC) -o $@ server/main.c core/src/server.c
+$(BUILD)/nxmesh-server: server/main.c server/livelog.c server/livelog.h core/src/server.c $(HEADERS) | $(BUILD)
+	$(CC) $(CFLAGS) $(WARN) $(INC) -o $@ server/main.c server/livelog.c core/src/server.c
 
 $(BUILD)/nxmesh-peer: tools/nxmesh-peer.c $(CORE) $(NODE) $(HEADERS) | $(BUILD)
 	$(CC) $(CFLAGS) $(WARN) $(INC) -o $@ tools/nxmesh-peer.c core/src/client.c $(NODE) -lpthread
