@@ -79,12 +79,14 @@ make build/nxmesh-bridge
 ## 3. Run
 
 ```sh
-sudo bridge/ldn-mode.sh           # prints e.g. "LDN mode on phy2"
+sudo bridge/ldn-mode.sh
 sudo build/nxmesh-bridge --server <server>:11453 --lobby <lobby> \
-     --keys /root/prod.keys --phy phy2
+     --keys /root/prod.keys --helper "/opt/ldn-venv/bin/python bridge/ldn_air.py"
 ```
 
-`ldn-mode.sh` reloads the driver with both options, removes the adapter's
+The bridge finds the adapter itself (its phy number changes with every driver
+reload); `--phy` overrides that. `--helper` points at a Python 3.12+ that has
+`ldn` installed, if plain `python3` is older. `ldn-mode.sh` reloads the driver with both options, removes the adapter's
 normal interface and firewalls the `ldn*` interfaces so the Pi itself stays
 silent on the console's network. `sudo bridge/normal-mode.sh` gives you the
 adapter back as an ordinary Wi-Fi adapter. Neither survives a reboot.

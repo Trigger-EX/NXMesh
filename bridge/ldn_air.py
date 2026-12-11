@@ -29,8 +29,10 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import glob
 import os
 import secrets
+import signal
 import sys
 
 import trio
@@ -60,6 +62,14 @@ def _create_interface(self, phyname, ifname, type, extra={}):
 
 
 wlan.Factory._create_interface = _create_interface
+
+
+def find_phy() -> str:
+    """The wiphy of the RTL8812AU. Its number changes with every driver reload."""
+    for path in sorted(glob.glob("/sys/class/ieee80211/*")):
+        if "rtw_8812au" in os.path.realpath(os.path.join(path, "device", "driver")):
+            return os.path.basename(path)
+    raise SystemExit("no RTL8812AU found; did you run ldn-mode.sh?")
 
 
 def emit(*parts: object) -> None:
@@ -216,12 +226,14 @@ class Air:
 async def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--keys", required=True, help="path to prod.keys")
-    ap.add_argument("--phy", required=True, help="wiphy of the RTL8812AU, e.g. phy2")
+    ap.add_argument("--phy", default="auto", help="wiphy of the RTL8812AU (default: find it)")
     ap.add_argument("--lcid", type=lambda s: int(s, 0), default=SSBU_LCID, help="game to bridge")
     ap.add_argument("--channels", type=lambda s: [int(c) for c in s.split(",")], default=[1, 6, 11])
     ap.add_argument("--dwell", type=float, default=0.5, help="seconds per channel when scanning")
     ap.add_argument("--interval", type=float, default=1.0, help="seconds between scans")
     args = ap.parse_args()
+    if args.phy == "auto":
+        args.phy = find_phy()
 
     air = Air(args)
     log(f"helper up on {args.phy}, looking for {args.lcid:#x}")
@@ -232,4 +244,6 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
+    # Ctrl+C is for the bridge, which shuts down and then closes our input
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
     trio.run(main)

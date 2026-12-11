@@ -21,7 +21,7 @@
  * to the kernel, which knows each station's address.
  *
  *   sudo nxmesh-bridge --server 192.168.10.11:11453 --keys /root/prod.keys \
- *        --phy phy2 [--lobby NAME] [--max-stations 2]
+ *        [--phy phyN] [--lobby NAME] [--max-stations 2]
  */
 #include "air_frame.h"
 #include "nxm/client.h"
@@ -611,7 +611,8 @@ static void on_signal(int sig) {
 
 static void usage(void) {
     fprintf(stderr,
-            "usage: nxmesh-bridge --server HOST[:PORT] --keys PROD_KEYS --phy PHY [options]\n"
+            "usage: nxmesh-bridge --server HOST[:PORT] --keys PROD_KEYS [options]\n"
+            "  --phy PHY            wiphy of the adapter (default: find the RTL8812AU)\n"
             "  --lobby NAME         nxmesh lobby (default: none)\n"
             "  --max-stations N     remote players the adapter carries (default 2)\n"
             "  --lcid ID            game to bridge (default: Super Smash Bros. Ultimate)\n"
@@ -643,7 +644,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--max-stations")) g.max_stations = atoi(v);
         else usage();
     }
-    if (!g.server_host || !g.keys || !g.phy || g.max_stations < 1 || g.max_stations > MAX_STATIONS) usage();
+    if (!g.phy) g.phy = "auto";
+    if (!g.server_host || !g.keys || g.max_stations < 1 || g.max_stations > MAX_STATIONS) usage();
     if (!g.helper) {
         /* ldn_air.py beside the binary, or in bridge/ when run from the build dir */
         char self[1024];
