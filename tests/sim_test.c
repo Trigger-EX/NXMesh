@@ -722,6 +722,66 @@ static void t_redundancy_raise(void) {
     sim_free(&s);
 }
 
+/* Joins, rejoins, leaves and answers in random order on a bridged room, as a
+ * flaky radio and impatient games produce them. Nothing may crash (ASan) and
+ * the room must stay consistent. */
+static void t_bridged_chaos(void) {
+    printf("bridged room under random joins, rejoins and answers\n");
+    sim s;
+    sim_init(&s, 4242);
+    sim_node *h = sim_add_client(&s, SIM_NAT_NONE, 1, "x", NXM_REDUNDANCY_AUTO);
+    sim_node *j[3];
+    for (int i = 0; i < 3; i++) j[i] = sim_add_client(&s, SIM_NAT_CONE, 2 + i, "x", NXM_REDUNDANCY_AUTO);
+    wait_online(&s);
+    uint64_t rng = 99;
+    uint8_t ni[NXM_NETINFO_SIZE];
+    int creates = 0, answers = 0, joins = 0;
+    for (int step = 0; step < 3000; step++) {
+        int act = (int)(nxm_rand64(&rng) % 100);
+        if (!h->cli.in_room && !h->cli.want_room) {
+            make_netinfo(ni, LCID_SMASH, 1, "Big ED", 8, 0xB1D9E + (uint64_t)creates);
+            nxm_put32(ni + NXM_NI_NODES + NXM_NODE_IP, AIR_IP(1));
+            if (nxm_client_create_ex(&h->cli, ni, NXM_CREATE_F_BRIDGED, s.now_us) == NXM_OK) creates++;
+        } else if (act < 30) {
+            sim_node *n = j[nxm_rand64(&rng) % 3];
+            uint8_t st;
+            bool idle = nxm_client_req_done(&n->cli, &st, NULL) || !n->cli.want_room;
+            if (idle && h->cli.in_room) {
+                if (do_scan(&s, n, LCID_SMASH) > 0 &&
+                    nxm_client_join_ex(&n->cli, nxm_client_scan_item(&n->cli, 0) + NXM_NI_SESSION_ID, 9, "p",
+                                       (const uint8_t *)"k", 2, s.now_us) == NXM_OK)
+                    joins++;
+            }
+        } else if (act < 60 && h->n_asks) {
+            uint8_t mac[6] = {2, 1, 2, 3, 4, (uint8_t)act};
+            uint8_t status = act < 50 ? NXM_OK : NXM_E_REJECTED;
+            nxm_client_join_answer(&h->cli, h->ask_id, status, AIR_IP(2 + (uint32_t)(nxm_rand64(&rng) % 4)),
+                                   act & 1 ? mac : NULL, s.now_us);
+            answers++;
+        } else if (act < 70) {
+            sim_node *n = j[nxm_rand64(&rng) % 3];
+            if (n->cli.in_room || n->cli.want_room) nxm_client_leave(&n->cli, s.now_us);
+        } else if (act < 72 && h->cli.in_room) {
+            nxm_client_leave(&h->cli, s.now_us);
+        }
+        sim_run(&s, (uint64_t)(nxm_rand64(&rng) % 400) * MS);
+        /* consistency: no two members share an address in the host's view */
+        if (h->cli.in_room) {
+            for (int a = 0; a < NXM_MAX_NODES; a++)
+                for (int b = a + 1; b < NXM_MAX_NODES; b++) {
+                    const uint8_t *na = nxm_ni_cnode(h->cli.netinfo, a), *nb = nxm_ni_cnode(h->cli.netinfo, b);
+                    if (na[NXM_NODE_CONNECTED] && nb[NXM_NODE_CONNECTED] &&
+                        nxm_get32(na + NXM_NODE_IP) == nxm_get32(nb + NXM_NODE_IP))
+                        CHECK(false, "slots %d and %d share an address", a, b);
+                }
+        }
+    }
+    CHECK(creates > 1 && joins > 20 && answers > 50, "exercised (%d creates, %d joins, %d answers)", creates, joins,
+          answers);
+    CHECK(s.srv->stats.rooms <= NXM_SRV_MAX_ROOMS, "server sane");
+    sim_free(&s);
+}
+
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     t_basic();
@@ -732,6 +792,7 @@ int main(void) {
     t_eight_players();
     t_bridged();
     t_redundancy_raise();
+    t_bridged_chaos();
     t_server_outage();
     t_loss();
     t_fuzz();
