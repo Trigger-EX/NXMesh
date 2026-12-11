@@ -51,13 +51,20 @@ MAX_STATIONS=$MAX
 CONF
 chmod 644 $CONF
 
-# keep wpa_supplicant away from the station interfaces
-grep -qs '^denyinterfaces.*ldn\*' /etc/dhcpcd.conf || echo 'denyinterfaces ldn*' >> /etc/dhcpcd.conf
+# keep the Pi's own network manager away from the station interfaces
+if [ -f /etc/dhcpcd.conf ]; then
+    grep -qs '^denyinterfaces.*ldn\*' /etc/dhcpcd.conf || echo 'denyinterfaces ldn*' >> /etc/dhcpcd.conf
+fi
+if [ -d /etc/NetworkManager/conf.d ]; then
+    printf '[keyfile]\nunmanaged-devices=interface-name:ldn*\n' > /etc/NetworkManager/conf.d/nxmesh-ldn.conf
+    systemctl reload NetworkManager 2>/dev/null || true
+fi
 
 # the driver is built for this exact kernel: don't let an upgrade replace it
 if command -v apt-mark >/dev/null; then
-    for p in raspberrypi-kernel raspberrypi-bootloader; do
-        dpkg -s $p >/dev/null 2>&1 && apt-mark hold $p >/dev/null && echo "holding $p (driver is built for $(uname -r))"
+    for p in raspberrypi-kernel raspberrypi-bootloader $(dpkg-query -W -f '${Package}\n' 'linux-image-*' 'linux-headers-*' 2>/dev/null); do
+        dpkg -s $p 2>/dev/null | grep -q '^Status: install ok installed' || continue
+        apt-mark hold $p >/dev/null && echo "holding $p (driver is built for $(uname -r))"
     done
 fi
 

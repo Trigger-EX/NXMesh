@@ -28,5 +28,6 @@ for t in iptables ip6tables; do
 done
 
 grep -qs '^denyinterfaces.*ldn\*' /etc/dhcpcd.conf ||
-    echo "warning: add 'denyinterfaces ldn*' to /etc/dhcpcd.conf, or wpa_supplicant grabs the stations" >&2
+    grep -qs 'unmanaged-devices=.*ldn\*' /etc/NetworkManager/conf.d/*.conf ||
+    echo "warning: keep your network manager off ldn* (see bridge/README.md), or it grabs the stations" >&2
 echo "LDN mode on $phy"

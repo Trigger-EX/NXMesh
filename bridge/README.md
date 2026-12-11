@@ -68,7 +68,8 @@ sudo depmod -a
 ```
 
 Keep `wpa_supplicant` off the station interfaces: add `denyinterfaces ldn*`
-to `/etc/dhcpcd.conf` (it only affects interfaces named `ldn*`).
+to `/etc/dhcpcd.conf`, or with NetworkManager put `unmanaged-devices=interface-name:ldn*`
+under `[keyfile]` in `/etc/NetworkManager/conf.d/nxmesh-ldn.conf` (`install.sh` does both).
 
 ## 2. Build
 
@@ -97,6 +98,24 @@ session in their scan and join it the usual way.
 
 ## 4. Make it plug-and-play
 
+**Fresh Pi, one command.** Flash Raspberry Pi OS Lite (32-bit for a Pi Zero),
+based on trixie, with Raspberry Pi Imager; turn on SSH in its settings. Boot it
+on Ethernet with the adapter plugged in, copy `prod.keys` over, then:
+
+```sh
+sudo apt install -y git
+git clone -b claude/project-thread-8d2mhb https://github.com/Trigger-EX/NXMesh ~/nxmesh
+sudo ~/nxmesh/bridge/setup-pi.sh --server <PUBLIC server address>:11453 \
+     --lobby <lobby> --keys ~/prod.keys
+```
+
+`setup-pi.sh` does steps 1 to 3 and the install below: kernel headers, the
+patched driver, a venv with `ldn`, the bridge, a hardware watchdog and the boot
+service. It takes 30 to 60 minutes on a Pi Zero. If it says the kernel was
+updated, reboot and run the same command again.
+
+**Pi that already has the driver:**
+
 To hand the Pi to the unmodded player so that they only plug it into their
 router and the wall, install it as a service once, while you still have a shell:
 
@@ -121,6 +140,7 @@ Logs: `journalctl -u nxmesh-bridge -f`.
 - `ldn_air.py`: radio helper: scans for the console and joins it once per
   remote player; the daemon starts it.
 - `ldn-mode.sh`, `normal-mode.sh`: adapter mode switch.
+- `setup-pi.sh`: fresh Raspberry Pi OS to working bridge, in one command.
 - `install.sh`, `nxmesh-bridge.service`: run as a boot service.
 - `rtw88-dual-sta.patch`, `compat61.h`: driver patch and build shim.
 
