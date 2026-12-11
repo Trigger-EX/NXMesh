@@ -28,9 +28,17 @@ namespace ams::mitm::bsd {
 
             static bool ShouldMitm(const sm::MitmProcessInfo &client_info) {
                 /* Games only. System modules and applets keep a direct line. */
-                return ldn::NxMeshConfig::InternetEnabled() && ncm::IsApplicationId(client_info.program_id);
+                return ldn::NxMeshConfig::BsdMitmEnabled() && ncm::IsApplicationId(client_info.program_id);
             }
         public:
+            /* Trace-only: observed and forwarded untouched. */
+            Result Socket(sf::Out<s32> out_ret, sf::Out<s32> out_errno, s32 domain, s32 type, s32 protocol);
+            Result SocketExempt(sf::Out<s32> out_ret, sf::Out<s32> out_errno, s32 domain, s32 type, s32 protocol);
+            Result Recv(sf::Out<s32> out_ret, sf::Out<s32> out_errno, s32 fd, s32 flags, const sf::OutAutoSelectBuffer &data);
+            Result Send(sf::Out<s32> out_ret, sf::Out<s32> out_errno, s32 fd, s32 flags, const sf::InAutoSelectBuffer &data);
+            Result Close(sf::Out<s32> out_ret, sf::Out<s32> out_errno, s32 fd);
+            Result SetSockOpt(sf::Out<s32> out_ret, sf::Out<s32> out_errno, s32 fd, s32 level, s32 optname, const sf::InAutoSelectBuffer &optval);
+
             Result RecvFrom(sf::Out<s32> out_ret, sf::Out<s32> out_errno, sf::Out<u32> out_addrlen, s32 fd, s32 flags, const sf::OutAutoSelectBuffer &data, const sf::OutAutoSelectBuffer &addr);
             Result SendTo(sf::Out<s32> out_ret, sf::Out<s32> out_errno, s32 fd, s32 flags, const sf::InAutoSelectBuffer &data, const sf::InAutoSelectBuffer &addr);
             Result Bind(sf::Out<s32> out_ret, sf::Out<s32> out_errno, s32 fd, const sf::InAutoSelectBuffer &addr);
@@ -60,7 +68,8 @@ namespace ams::mitm::bsd {
             bool m_pool_busy[ForwardPoolSize] = {};
             bool m_pool_clone_failed = false;
 
-            Result ForwardWithAddress(u32 cmd_id, sf::Out<s32> out_ret, sf::Out<s32> out_errno, s32 fd, const struct sockaddr_in &sa, size_t addr_size);
+            Result TraceSocket(u32 cmd_id, sf::Out<s32> out_ret, sf::Out<s32> out_errno, s32 domain, s32 type, s32 protocol);
+            Result ForwardWithAddress(u32 cmd_id, sf::Out<s32> out_ret, sf::Out<s32> out_errno, s32 fd, const struct sockaddr_in &orig, const struct sockaddr_in &sa, size_t addr_size);
     };
     static_assert(ams::mitm::bsd::IsIBsdMitmInterface<BsdMitmService>);
 

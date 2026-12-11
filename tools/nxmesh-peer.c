@@ -18,7 +18,7 @@
 
 #include "nxm_node.h"
 
-#define GAME_PORT 30000
+static uint16_t GAME_PORT = 30000; /* --game-port: 12345 to reach SSBU's socket */
 #define LCID 0x01006A800016E000ull /* Super Smash Bros. Ultimate */
 
 static nxm_node g_node;
@@ -47,6 +47,7 @@ static void usage(void) {
             "  --force-relay       never use direct paths\n"
             "  --drop PERMILLE     drop this share of tunnel packets (testing)\n"
             "  --players N         host: wait for this many nodes before starting (default 2)\n"
+            "  --game-port N       UDP port of the fake game on every node (default 30000; SSBU uses 12345)\n"
             "  --quiet             only print the final JSON summary\n");
 }
 
@@ -72,6 +73,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--name") && v) { name = v; i++; }
         else if (!strcmp(a, "--duration") && v) { duration = atoi(v); i++; }
         else if (!strcmp(a, "--players") && v) { players = atoi(v); i++; }
+        else if (!strcmp(a, "--game-port") && v) { GAME_PORT = (uint16_t)atoi(v); i++; }
         else if (!strcmp(a, "--local-ip") && v) {
             struct in_addr ia;
             if (!inet_aton(v, &ia)) { usage(); return 2; }

@@ -77,4 +77,8 @@ namespace ams::mitm::ldn {
             nxm_node *m_node;
     };
 
+    /* Append a text snapshot of the node (server link, per-peer path, RTT,
+     * loss) to buf; returns the length written. For the bsd trace's stats file. */
+    size_t FormatNodeStats(char *buf, size_t size);
+
 }

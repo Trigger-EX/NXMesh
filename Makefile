@@ -1,4 +1,5 @@
-# Portable parts of nxmesh: room server, Linux test peer, tests.
+# Portable parts of nxmesh: room server, Linux test peer, tests (incl. the
+# PC side of the nxdbg USB debug bridge, tools/nxdbg).
 # The Switch sysmodule has its own build under sysmodule/ (needs devkitA64).
 
 CC      ?= cc
@@ -36,9 +37,12 @@ test-sim: $(BUILD)/sim_test $(BUILD)/config_test
 test-e2e: all
 	python3 tests/e2e_test.py
 
-test: test-sim test-e2e
+test-nxdbg:
+	python3 tests/nxdbg_test.py
+
+test: test-sim test-e2e test-nxdbg
 
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all test test-sim test-e2e clean
+.PHONY: all test test-sim test-e2e test-nxdbg clean

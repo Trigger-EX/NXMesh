@@ -1,7 +1,8 @@
 KIPS := ldn_mitm
 NROS := ldnmitm_config
+DEBUG_SYSMODULES := nxdbg
 
-SUBFOLDERS := Atmosphere-libs/libstratosphere $(KIPS) $(NROS) overlay
+SUBFOLDERS := Atmosphere-libs/libstratosphere $(KIPS) $(NROS) overlay $(DEBUG_SYSMODULES)
 
 TOPTARGETS := all clean
 
@@ -10,6 +11,8 @@ SD_ROOT     :=  $(OUTDIR)/sd
 NRO_DIR     :=  $(SD_ROOT)/switch/ldnmitm_config
 TITLE_DIR   :=  $(SD_ROOT)/atmosphere/contents/4200000000000010
 OVERLAY_DIR :=  $(SD_ROOT)/switch/.overlays
+# Debug bridge, kept out of the normal install: out/nxdbg-sd/ (see tools/nxdbg)
+DBG_DIR     :=  $(OUTDIR)/nxdbg-sd/atmosphere/contents/42000000000000DB
 
 $(TOPTARGETS): PACK
 
@@ -28,6 +31,10 @@ PACK: $(SUBFOLDERS)
 	@ cp overlay/overlay.ovl $(OVERLAY_DIR)/ldnmitm_config.ovl
 	@ cp ldn_mitm/res/toolbox.json $(TITLE_DIR)/toolbox.json
 	@ touch $(TITLE_DIR)/flags/boot2.flag
+	@ mkdir -p $(DBG_DIR)/flags
+	@ cp nxdbg/nxdbg.nsp $(DBG_DIR)/exefs.nsp
+	@ cp nxdbg/res/toolbox.json $(DBG_DIR)/toolbox.json
+	@ touch $(DBG_DIR)/flags/boot2.flag
 #---------------------------------------------------------------------------------
 
 .PHONY: $(TOPTARGETS) $(SUBFOLDERS)

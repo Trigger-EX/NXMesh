@@ -16,16 +16,16 @@
         AMS_SF_METHOD_INFO(C, H, 101, Result, GetNetworkInfoLatestUpdate,       (ams::sf::Out<ams::mitm::ldn::NetworkInfo> buffer, ams::sf::OutArray<ams::mitm::ldn::NodeLatestUpdate> pUpdates), 								(buffer, pUpdates))       			\
         AMS_SF_METHOD_INFO(C, H, 102, Result, Scan, 				   (ams::sf::Out<u32> count, ams::sf::OutAutoSelectArray<ams::mitm::ldn::NetworkInfo> buffer, u16 channel, ams::mitm::ldn::ScanFilter filter), 	(count, buffer, channel, filter))	\
  /*nyi*/AMS_SF_METHOD_INFO(C, H, 103, Result, ScanPrivate, 			   (), 																																			())									\
- /*nyi*/AMS_SF_METHOD_INFO(C, H, 104, Result, SetWirelessControllerRestriction, (), 																																			())									\
+         AMS_SF_METHOD_INFO(C, H, 104, Result, SetWirelessControllerRestriction, (u32 restriction), 																																(restriction))						\
         AMS_SF_METHOD_INFO(C, H, 200, Result, OpenAccessPoint, 		   (), 																																			())									\
         AMS_SF_METHOD_INFO(C, H, 201, Result, CloseAccessPoint, 		   (), 																																			())									\
         AMS_SF_METHOD_INFO(C, H, 202, Result, CreateNetwork, 			   (ams::mitm::ldn::CreateNetworkConfig data), 																									(data))								\
  /*nyi*/AMS_SF_METHOD_INFO(C, H, 203, Result, CreateNetworkPrivate, 		   (), 																																			())									\
         AMS_SF_METHOD_INFO(C, H, 204, Result, DestroyNetwork, 			   (), 																																			())									\
- /*nyi*/AMS_SF_METHOD_INFO(C, H, 205, Result, Reject, 				   (), 																																			())									\
+         AMS_SF_METHOD_INFO(C, H, 205, Result, Reject, 				   (u32 address), 																																	(address))							\
         AMS_SF_METHOD_INFO(C, H, 206, Result, SetAdvertiseData, 		   (ams::sf::InAutoSelectBuffer data), 																											(data))								\
  /*nyi*/AMS_SF_METHOD_INFO(C, H, 207, Result, SetStationAcceptPolicy, 	   (u8 policy),																																	(policy))							\
- /*nyi*/AMS_SF_METHOD_INFO(C, H, 208, Result, AddAcceptFilterEntry, 		   (), 																																			())									\
+         AMS_SF_METHOD_INFO(C, H, 208, Result, AddAcceptFilterEntry, 		   (ams::mitm::ldn::MacAddress mac), 																																(mac))								\
  /*nyi*/AMS_SF_METHOD_INFO(C, H, 209, Result, ClearAcceptFilter, 		   (), 																																			())									\
         AMS_SF_METHOD_INFO(C, H, 300, Result, OpenStation, 			   (), 																																			())									\
         AMS_SF_METHOD_INFO(C, H, 301, Result, CloseStation, 			   (), 																																			())									\

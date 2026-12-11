@@ -10,7 +10,11 @@ extern "C" {
 
 typedef struct {
     bool internet; /* false: behave exactly like stock ldn_mitm (LAN play) */
+    /* mode = observe: leave local wireless to the real radio, but record what
+     * the game asks of ldn:u and does with its sockets (debugging). */
+    bool observe;
     bool log;
+    bool trace; /* record game socket calls to sdmc:/nxmesh-trace.log (debugging) */
     nxm_node_cfg node;
 } nxm_user_cfg;
 

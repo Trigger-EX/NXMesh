@@ -33,6 +33,8 @@ extern "C" {
 
 #include "ldnmitm_service.hpp"
 #include "bsd_mitm_service.hpp"
+#include "bsd_trace.hpp"
+#include "ldn_trace.hpp"
 #include "nxmesh_config.hpp"
 
 namespace ams {
@@ -264,14 +266,18 @@ namespace ams {
             SetLogging(1);
         }
         R_ABORT_UNLESS(log::Initialize());
-        LogFormat("main: nxmesh %s, mode %s", GITDESCVER, mitm::ldn::NxMeshConfig::InternetEnabled() ? "internet" : "lan");
+        LogFormat("main: nxmesh %s, mode %s", GITDESCVER, mitm::ldn::NxMeshConfig::ObserveEnabled() ? "observe" : (mitm::ldn::NxMeshConfig::InternetEnabled() ? "internet" : "lan"));
+        mitm::ldn::trace::Start();
 
         constexpr sm::ServiceName LdnServiceName = sm::ServiceName::Encode("ldn:u");
         R_ABORT_UNLESS((mitm::g_server_manager.RegisterMitmServer<mitm::ldn::LdnMitMService>(mitm::PortIndex_Ldn, LdnServiceName)));
-        if (mitm::ldn::NxMeshConfig::InternetEnabled()) {
+        if (mitm::ldn::NxMeshConfig::BsdMitmEnabled()) {
             constexpr sm::ServiceName BsdServiceName = sm::ServiceName::Encode("bsd:u");
             R_ABORT_UNLESS((mitm::g_server_manager.RegisterMitmServer<mitm::bsd::BsdMitmService>(mitm::PortIndex_Bsd, BsdServiceName)));
         }
+        /* The writer thread also flushes the ldn:u trace, so it runs in every
+         * mode when trace = yes; the socket part stays empty without bsd:u. */
+        mitm::bsd::trace::Start();
         LogFormat("registered");
 
         R_ABORT_UNLESS(os::CreateThread(

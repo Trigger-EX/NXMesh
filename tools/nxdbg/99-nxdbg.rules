@@ -1,0 +1,4 @@
+# Linux: let your user talk to the Switch over USB without root.
+#   sudo cp 99-nxdbg.rules /etc/udev/rules.d/ && sudo udevadm control --reload
+# then unplug and replug the console.
+SUBSYSTEM=="usb", ATTRS{idVendor}=="057e", ATTRS{idProduct}=="3000", MODE="0666"

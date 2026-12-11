@@ -30,6 +30,7 @@ static bool truthy(const char *v) {
 static void set(nxm_user_cfg *cfg, const char *k, size_t klen, const char *v, bool *mode_internet) {
     if (key_is(k, klen, "mode")) {
         *mode_internet = lower(v[0]) == 'i' || lower(v[0]) == 'w'; /* internet / wan */
+        cfg->observe = lower(v[0]) == 'o';                         /* observe */
     } else if (key_is(k, klen, "server")) {
         size_t n = strlen(v);
         if (n > sizeof(cfg->node.server_host) - 1) n = sizeof(cfg->node.server_host) - 1;
@@ -53,6 +54,8 @@ static void set(nxm_user_cfg *cfg, const char *k, size_t klen, const char *v, bo
         cfg->node.force_relay = truthy(v);
     } else if (key_is(k, klen, "log")) {
         cfg->log = truthy(v);
+    } else if (key_is(k, klen, "trace")) {
+        cfg->trace = truthy(v);
     }
 }
 

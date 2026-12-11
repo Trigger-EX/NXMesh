@@ -37,6 +37,7 @@ no console to run it on. See [Known unknowns](#known-unknowns).
 | `node/` | Socket runtime around the core, shared by PC tools and the Switch |
 | `sysmodule/` | Atmosphère sysmodule, a fork of [ldn_mitm](https://github.com/spacemeowx2/ldn_mitm) (GPLv2) |
 | `tools/nxmesh-peer` | Fake "game" for testing a server or a network path from a PC |
+| `sysmodule/nxdbg`, `tools/nxdbg` | USB debug bridge: screenshots, virtual controller, SD files and socket traces, with an MCP server so Claude can drive the console. See [tools/nxdbg](tools/nxdbg/README.md) |
 | `tests/` | Deterministic network simulator tests and a real-socket end-to-end test |
 
 ## Running the server
@@ -68,6 +69,7 @@ make
    ; redundancy = auto     (auto, or 0-3 copies of earlier packets)
    ; force_relay = no      (yes: always go through the server)
    ; log = no              (yes: write sdmc:/nxmesh.log)
+   ; trace = no            (yes: record the game's ldn:u and socket calls, see below)
    ```
 
    Players only see rooms from others using the same `lobby` text.
@@ -145,6 +147,20 @@ at if it does not work:
   change that inside the game and should combine with nxmesh, untested.
 
 Set `log = yes`, reproduce, and look at `sdmc:/nxmesh.log`.
+
+With `trace = yes`, the sysmodule also records every socket call the game makes
+to `sdmc:/nxmesh-trace.log`, and whether nxmesh rewrote it. Each second it
+writes per-peer stats (path, RTT, loss) to `sdmc:/nxmesh-stats.txt`. Between
+them they answer the first and third questions above. The
+[nxdbg](tools/nxdbg/README.md) USB bridge reads and analyses both, and lets an
+agent run the whole loop: change the config, reboot, open local wireless,
+read the results. The game's local wireless calls (`ldn:u`) and what was
+answered go to `sdmc:/nxmesh-ldn.log`.
+
+To see how a game's **real** local wireless works, set `mode = observe` with
+`trace = yes`. The console then uses its own radio as if nxmesh were not
+installed, while both logs record everything the game asks for and sends. See
+[observe mode](tools/nxdbg/README.md#observe-mode-watch-the-real-local-wireless-path).
 
 ## Related projects
 
