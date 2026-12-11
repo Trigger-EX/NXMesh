@@ -385,7 +385,11 @@ static void rx_window_roll(nxm_peer *p, uint64_t now_us) {
 }
 
 /* Returns true the first time a sequence number is seen. */
-static bool rx_accept(nxm_peer *p, uint16_t seq) {
+/* late: a redundant copy older than the newest frame delivered. Such a frame
+ * only turns up when the sender has just raised its redundancy (the extra
+ * copies reach further back than any earlier packet did); handing it over
+ * would put it behind newer datagrams, so it is dropped instead. */
+static bool rx_accept(nxm_peer *p, uint16_t seq, bool late_ok) {
     if (!p->rx_any) {
         p->rx_any = true;
         p->rx_hi = seq;
@@ -401,7 +405,7 @@ static bool rx_accept(nxm_peer *p, uint16_t seq) {
         return true;
     }
     int back = -d;
-    if (back >= 64) return false;
+    if (back >= 64 || !late_ok) return false;
     if (p->rx_mask & (1ull << back)) return false;
     p->rx_mask |= 1ull << back;
     return true;
@@ -569,7 +573,7 @@ static void on_data(nxm_client *c, nxm_addr from, uint32_t key, nxm_rd *r, uint6
     /* oldest first so recovered datagrams reach the game in order */
     for (int i = nframes - 1; i >= 0; i--) {
         uint16_t s = (uint16_t)(seq - i);
-        if (!rx_accept(p, s)) {
+        if (!rx_accept(p, s, i == 0)) {
             if (i == 0) p->rx_dup++;
             continue;
         }

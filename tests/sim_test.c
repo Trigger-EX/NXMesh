@@ -683,6 +683,37 @@ static void t_bridged(void) {
     sim_free(&s);
 }
 
+/* The sender raises its redundancy right after a loss: the extra copies reach
+ * further back than any earlier packet, and must not be handed to the game
+ * behind newer datagrams. */
+static void t_redundancy_raise(void) {
+    printf("redundancy raised after a loss\n");
+    sim s;
+    sim_init(&s, 91);
+    sim_node *h = sim_add_client(&s, SIM_NAT_NONE, 1, "r", NXM_REDUNDANCY_AUTO);
+    sim_node *a = sim_add_client(&s, SIM_NAT_NONE, 2, "r", 0);
+    wait_online(&s);
+    CHECK(do_create(&s, h, LCID_SMASH, 8, 0x77) == NXM_OK, "create");
+    CHECK(do_join_first(&s, a, LCID_SMASH, "a") == NXM_OK, "join");
+    sim_run(&s, 2 * SEC);
+    clear_rx(&s);
+    uint8_t buf[64];
+    memset(buf, 0, sizeof(buf));
+    for (uint32_t tag = 1; tag <= 4; tag++) {
+        nxm_put32(buf, tag);
+        if (tag == 2) a->link.loss = 1.0; /* lose datagram 2 */
+        if (tag == 4) a->cli.cfg.redundancy = 2; /* 4 carries 3 and 2 */
+        nxm_client_send(&a->cli, 0, 30000, 30000, buf, sizeof(buf), s.now_us);
+        a->link.loss = 0;
+        a->link.in_burst = false;
+        sim_run(&s, 50 * MS);
+    }
+    bool ord = false;
+    int n = count_rx(h, 1, &ord);
+    CHECK(ord && n == 3, "late copy of 2 not delivered after 3 (%d datagrams, %s)", n, ord ? "in order" : "out of order");
+    sim_free(&s);
+}
+
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     t_basic();
@@ -692,6 +723,7 @@ int main(void) {
     t_relay_only_quality();
     t_eight_players();
     t_bridged();
+    t_redundancy_raise();
     t_server_outage();
     t_loss();
     t_fuzz();
