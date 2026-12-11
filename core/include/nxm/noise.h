@@ -90,6 +90,8 @@ typedef struct {
     uint8_t last_ts[12];         /* greatest timestamp they sent us */
     uint64_t last_init_rx_us;    /* flood limit on their initiations */
     uint64_t hs_sent_us;         /* our last initiation */
+    uint64_t tie_resend_us;      /* simultaneous start seen (limits early re-sends to 1/s) */
+    uint64_t tie_resend_at_us;   /* when to re-send early if still unanswered; 0 = not armed */
     uint32_t hs_attempts;
     uint32_t hs_jitter_us;
     uint8_t last_mac1[16];       /* mac1 of our last handshake message */

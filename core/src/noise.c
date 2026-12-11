@@ -16,6 +16,9 @@
 #define COOKIE_SECRET_LATENCY (5 * S_US)
 #define INITIATIONS_PER_SECOND 50
 #define REKEY_JITTER_US 333333u
+/* simultaneous start, our initiation unanswered: how long to wait before a
+ * fresh one (longer than most round trips, well above the 20 ms flood limit) */
+#define TIE_RESEND_US 250000u
 /* per-IP limit on handshake messages while under load (as WireGuard) */
 #define RL_PACKETS_PER_SECOND 20
 #define RL_BURST 5
@@ -177,7 +180,7 @@ void nxm_ns_peer_reset(nxm_ns *ns, int peer) {
     if (peer < 0 || peer >= ns->n_peers) return;
     nxm_ns_peer *p = &ns->peers[peer];
     wipe_sessions(p);
-    p->hs_sent_us = 0;
+    p->hs_sent_us = p->tie_resend_us = p->tie_resend_at_us = 0;
     p->last_tx_us = p->last_rx_us = p->last_data_tx_us = p->last_data_rx_us = 0;
     p->gen++;
 }
@@ -474,8 +477,19 @@ static void on_initiation(nxm_ns *ns, nxm_addr from, uint8_t *m, uint64_t now) {
     /* replayed or flooding initiations change nothing */
     if (memcmp(ts, p->last_ts, 12) <= 0) { ns->stats.rx_stale_ts++; goto out; }
     if (p->last_init_rx_us && now - p->last_init_rx_us < S_US / INITIATIONS_PER_SECOND) { ns->stats.rx_flood++; goto out; }
-    /* both of us started at once: the lower public key keeps its own */
-    if (p->hs_state == NXM_NS_HS_CREATED_INIT && memcmp(ns->pub, p->remote_pub, 32) < 0) goto out;
+    /* both of us started at once: the lower public key keeps its own. Ours
+     * may never have been accepted, though (lost, or it arrived before they
+     * knew our key; they plainly know it now), and waiting out REKEY_TIMEOUT
+     * would stall the pair for 5 s. So if no answer to ours turns up within
+     * TIE_RESEND_US, send a fresh one, which they answer as the higher key
+     * always does. At most once a second. */
+    if (p->hs_state == NXM_NS_HS_CREATED_INIT && memcmp(ns->pub, p->remote_pub, 32) < 0) {
+        if (!p->tie_resend_us || now - p->tie_resend_us >= S_US) {
+            p->tie_resend_us = now;
+            p->tie_resend_at_us = now + TIE_RESEND_US;
+        }
+        goto out;
+    }
 
     memcpy(p->last_ts, ts, 12);
     p->last_init_rx_us = now ? now : 1;
@@ -803,6 +817,15 @@ void nxm_ns_tick(nxm_ns *ns, uint64_t now) {
         if (p->session_us && now - p->session_us >= 3 * REJECT_AFTER_TIME) {
             wipe_sessions(p);
             queue_drop_peer(ns, i);
+        }
+
+        /* simultaneous start and still no answer: see on_initiation */
+        if (p->tie_resend_at_us && now >= p->tie_resend_at_us) {
+            p->tie_resend_at_us = 0;
+            if (p->hs_state == NXM_NS_HS_CREATED_INIT) {
+                p->hs_sent_us = 0; /* lifts the REKEY_TIMEOUT gate for this one */
+                send_initiation(ns, i, true, now);
+            }
         }
 
         /* retransmit our initiation */

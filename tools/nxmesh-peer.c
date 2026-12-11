@@ -157,6 +157,8 @@ int main(int argc, char **argv) {
 
     uint32_t tx_seq = 0;
     uint32_t rx_count[NXM_MAX_NODES] = {0}, rx_last[NXM_MAX_NODES] = {0}, rx_misorder[NXM_MAX_NODES] = {0};
+    /* where the losses sit: the first sequence number heard, and the longest run missing */
+    uint32_t rx_first[NXM_MAX_NODES] = {0}, rx_gap[NXM_MAX_NODES] = {0};
     uint32_t rx_foreign = 0, rx_bad_port = 0;
     uint64_t start = nxm_now_us(), next = start, end = start + (uint64_t)duration * 1000000ull;
     uint8_t pkt[128];
@@ -206,6 +208,8 @@ int main(int argc, char **argv) {
             if (port != GAME_PORT) rx_bad_port++;
             uint32_t seq = nxm_get32(in);
             if (rx_count[s] && (int32_t)(seq - rx_last[s]) <= 0) rx_misorder[s]++;
+            if (!rx_count[s]) rx_first[s] = seq;
+            else if ((int32_t)(seq - rx_last[s]) > 1 && seq - rx_last[s] - 1 > rx_gap[s]) rx_gap[s] = seq - rx_last[s] - 1;
             rx_last[s] = seq;
             rx_count[s]++;
         }
@@ -219,13 +223,20 @@ int main(int argc, char **argv) {
     for (int s = 0; s < NXM_MAX_NODES; s++) {
         if (!st.peers[s].present) continue;
         printf("%s{\"slot\": %d, \"path\": \"%s\", \"cand\": %d, \"rtt_ms\": %.2f, \"received\": %u, \"misordered\": %u, "
-               "\"raw_loss\": %.3f, \"recovered\": %llu, \"redundancy\": %d, \"relayed\": %llu}",
+               "\"raw_loss\": %.3f, \"recovered\": %llu, \"redundancy\": %d, \"relayed\": %llu, \"first_seq\": %u, \"max_gap\": %u}",
                first ? "" : ", ", s, st.peers[s].path == NXM_PATH_DIRECT ? "direct" : st.peers[s].path == NXM_PATH_RELAY ? "relay" : "none",
                st.peers[s].cand, st.peers[s].rtt_us / 1000.0, rx_count[s], rx_misorder[s], st.peers[s].loss_permille / 1000.0,
-               (unsigned long long)st.peers[s].rx_recovered, st.peers[s].redundancy, (unsigned long long)st.peers[s].tx_relayed);
+               (unsigned long long)st.peers[s].rx_recovered, st.peers[s].redundancy, (unsigned long long)st.peers[s].tx_relayed,
+               rx_first[s], rx_gap[s]);
         first = false;
     }
-    printf("]}\n");
+    const nxm_ns_stats *ns = &g_node.cli.ns.stats;
+    printf("], \"handshakes\": {\"init\": %llu, \"resp\": %llu, \"done\": %llu, \"queue_drop\": %llu, \"replay\": %llu, "
+           "\"refused\": %llu, \"unknown_index\": %llu, \"stale_ts\": %llu, \"flood\": %llu, \"bad_mac\": %llu, \"bad_auth\": %llu}}\n",
+           (unsigned long long)ns->handshakes_init, (unsigned long long)ns->handshakes_resp, (unsigned long long)ns->handshakes_done,
+           (unsigned long long)ns->queue_drop, (unsigned long long)ns->rx_replay, (unsigned long long)ns->rx_refused,
+           (unsigned long long)ns->rx_unknown_index, (unsigned long long)ns->rx_stale_ts, (unsigned long long)ns->rx_flood,
+           (unsigned long long)ns->rx_bad_mac, (unsigned long long)ns->rx_bad_auth);
     fflush(stdout);
 
     nxm_node_leave(&g_node);

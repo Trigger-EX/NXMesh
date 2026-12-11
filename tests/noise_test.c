@@ -234,6 +234,28 @@ int main(void) {
     CHECK(nxm_ns_peer_up(&g_n[0].ns, 1, g_now) && nxm_ns_peer_up(&g_n[1].ns, 0, g_now));
     CHECK(g_n[0].ns.stats.handshakes_done + g_n[1].ns.stats.handshakes_done == 2);
 
+    /* ---- the lower key's initiation reached the higher one before it knew
+     * that key (refused), then the higher one starts: no 5 s stall ---- */
+    {
+        mk(0, 1); mk(1, 2);
+        int lo = memcmp(g_n[0].pub, g_n[1].pub, 32) < 0 ? 0 : 1, hi = 1 - lo;
+        nxm_ns_peer_set(&g_n[lo].ns, hi, g_n[hi].pub); /* only the lower key knows the other so far */
+        nxm_ns_send(&g_n[lo].ns, hi, (const uint8_t *)"lo", 3, NULL, true, g_now);
+        pump(); /* refused: unknown key */
+        CHECK(g_n[hi].ns.stats.rx_refused == 1);
+        g_now += 100000;
+        nxm_ns_peer_set(&g_n[hi].ns, lo, g_n[lo].pub); /* now it learns the key and starts */
+        nxm_ns_send(&g_n[hi].ns, lo, (const uint8_t *)"hi", 3, NULL, true, g_now);
+        pump();
+        for (int t = 0; t < 40 && !(nxm_ns_peer_up(&g_n[lo].ns, hi, g_now) && nxm_ns_peer_up(&g_n[hi].ns, lo, g_now)); t++) {
+            g_now += 10000;
+            tick_all();
+            pump();
+        }
+        CHECK(nxm_ns_peer_up(&g_n[lo].ns, hi, g_now) && nxm_ns_peer_up(&g_n[hi].ns, lo, g_now));
+        CHECK(g_n[lo].rx_n == 1 && g_n[hi].rx_n == 1); /* both queued packets got through */
+    }
+
     /* ---- lost handshakes are retried every 5 s, then given up after 90 s ---- */
     mk(0, 1); mk(1, 2);
     pair(0, 1);

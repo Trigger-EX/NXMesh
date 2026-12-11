@@ -63,8 +63,11 @@ networks WireGuard does not have to deal with.
   same moment both send an initiation. WireGuard would let both complete and
   then settle; here the console with the lower public key keeps its own
   initiation and the other answers it, and a responder does not start a
-  competing initiation for 5 s after answering one. Both handshakes are still
-  fully authenticated.
+  competing initiation for 5 s after answering one. If the lower key's
+  initiation goes unanswered for 250 ms after it saw the other side start (it
+  was lost, or arrived before the other side knew its key), it sends a fresh
+  one instead of waiting WireGuard's 5 s, at most once a second. Every
+  handshake is still fully authenticated.
 - **Handshakes go over every path.** Before a session exists nobody knows
   which path works, so initiations and responses are sent to each candidate
   address and through the relay. The receiver takes the first copy; the
