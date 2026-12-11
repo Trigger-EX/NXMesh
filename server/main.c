@@ -15,6 +15,7 @@
 #include <unistd.h>
 
 #include "nxm/server.h"
+#include "livelog.h"
 
 static int g_fd = -1;
 static volatile sig_atomic_t g_stop;
@@ -26,16 +27,7 @@ static uint64_t now_us(void) {
     return (uint64_t)ts.tv_sec * 1000000ull + (uint64_t)ts.tv_nsec / 1000ull;
 }
 
-static void log_line(void *user, const char *msg) {
-    (void)user;
-    time_t t = time(NULL);
-    struct tm tm;
-    gmtime_r(&t, &tm);
-    char ts[32];
-    strftime(ts, sizeof(ts), "%Y-%m-%dT%H:%M:%SZ", &tm);
-    printf("%s %s\n", ts, msg);
-    fflush(stdout);
-}
+static void log_line(void *user, const char *msg) { livelog_text(user, msg); }
 
 static void do_send(void *user, nxm_addr to, const uint8_t *data, size_t len) {
     (void)user;
@@ -60,9 +52,14 @@ static void on_signal(int sig) {
 
 static void usage(const char *argv0) {
     fprintf(stderr,
-            "usage: %s [--port N] [--bind ADDR] [--verbose]\n"
+            "usage: %s [--port N] [--bind ADDR] [--status FILE] [--summary SECS] [--verbose]\n"
             "  --port N     UDP port to listen on (default %d)\n"
             "  --bind ADDR  IPv4 address to bind (default 0.0.0.0)\n"
+            "  --status FILE  rewrite a client/room summary here every second, for\n"
+            "                 `watch -n1 cat FILE` (default /dev/shm/nxmesh-status.txt;\n"
+            "                 'none' turns it off)\n"
+            "  --summary SECS put that summary in the log every SECS seconds while\n"
+            "                 anyone is around (default 60; 0 turns it off)\n"
             "  --verbose    log a stats line every 10 s\n",
             argv0, 11453);
 }
@@ -70,10 +67,14 @@ static void usage(const char *argv0) {
 int main(int argc, char **argv) {
     int port = 11453;
     const char *bind_addr = "0.0.0.0";
+    const char *status_path = "/dev/shm/nxmesh-status.txt";
+    int summary_secs = 60;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--port") && i + 1 < argc) port = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--bind") && i + 1 < argc) bind_addr = argv[++i];
         else if (!strcmp(argv[i], "--verbose")) g_verbose = true;
+        else if (!strcmp(argv[i], "--status") && i + 1 < argc) status_path = argv[++i];
+        else if (!strcmp(argv[i], "--summary") && i + 1 < argc) summary_secs = atoi(argv[++i]);
         else { usage(argv[0]); return 2; }
     }
     if (port <= 0 || port > 65535) { usage(argv[0]); return 2; }
@@ -114,6 +115,9 @@ int main(int argc, char **argv) {
         fclose(ur);
     }
     nxm_server_init(srv, seed, do_send, log_line, NULL);
+    livelog_cfg lcfg = {port, strcmp(status_path, "none") ? status_path : NULL, summary_secs};
+    livelog_init(srv, &lcfg, now_us());
+    nxm_server_set_event_fn(srv, livelog_event);
 
     char line[128];
     snprintf(line, sizeof(line), "nxmesh-server protocol v%d listening on %s:%d/udp", NXM_VERSION, bind_addr, port);
@@ -132,11 +136,13 @@ int main(int argc, char **argv) {
                 ssize_t len = recvfrom(g_fd, pkt, sizeof(pkt), MSG_DONTWAIT, (struct sockaddr *)&from, &fl);
                 if (len < 0) break;
                 nxm_addr a = {ntohl(from.sin_addr.s_addr), ntohs(from.sin_port)};
+                livelog_packet(a, pkt, (size_t)len, now);
                 nxm_server_on_packet(srv, a, pkt, (size_t)len, now);
             }
         }
         if (now - last_tick >= 20000) {
             nxm_server_tick(srv, now);
+            livelog_tick(now);
             last_tick = now;
         }
         if (g_verbose && now - last_stats >= 10000000ull) {

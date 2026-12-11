@@ -54,6 +54,43 @@ make
 ./build/nxmesh-server --port 11453
 ```
 
+### Watching who connects
+
+The server prints one timestamped line per event, so `tail -f` on its output
+is a live log:
+
+```
+2026-12-11 02:41:08.846 HELLO   new client b962d000 from 203.0.113.5:52381, lan 192.168.1.20:11452, lobby 'test' (1 client now)
+2026-12-11 02:41:08.856 CREATE  room 7536d030 created by b962d000 'Ted' (203.0.113.5:52381), lobby 'test', up to 8 players
+2026-12-11 02:41:09.264 JOIN    caa29001 'Alex' (198.51.100.4:49725) joined room 7536d030 as slot 1, 2 players now
+2026-12-11 02:41:09.264 RELAY   caa29001 'Alex' (198.51.100.4:49725) -> slot 0 in room 7536d030 goes through this server (no direct path yet)
+2026-12-11 02:41:27.771 TIMEOUT b962d000 'Ted' (203.0.113.5:52381) silent for 10 s, dropped (1 client left)
+```
+
+| Tag | Meaning |
+| --- | --- |
+| `NET` | First packet from an address, and what it looked like. If a friend never shows up here, their packets are not reaching the server (port forward, firewall, wrong address in their config) |
+| `HELLO`, `RESUME` | A console registered, or came back from a new address |
+| `REFUSED`, `VERSION`, `NOHELLO`, `BAD` | Attempts that went nowhere: server full, wrong protocol version, unknown session (normal once after a server restart), malformed packet |
+| `HSHAKE`, `HSFAIL` | Secure session set up or rejected (encrypted protocol) |
+| `SCAN`, `CREATE`, `JOIN`, `LEAVE`, `CLOSED` | Room activity. Scans are only logged when the result changes |
+| `RELAY` | A player's traffic started going through the server because no direct path worked |
+| `TIMEOUT` | A console stopped talking for 10 s and was dropped |
+| `DROPPED` | How many repeated or flooding lines were held back. Noisy kinds are logged once per address per minute |
+| `STATUS` | Summary of every client and room, once a minute while anyone is around (`--summary SECS`, 0 turns it off) |
+
+The same summary is rewritten every second to `/dev/shm/nxmesh-status.txt`
+(`--status FILE`, or `none`), so a second terminal can show a live table:
+
+```bash
+watch -n1 cat /dev/shm/nxmesh-status.txt
+```
+
+Each client line shows its public and LAN address, lobby, player name, room
+and slot, how long ago it was last heard, and whether its traffic is going
+direct or through the server relay. `unregistered` lines are addresses that
+sent something in the last two minutes but never became a client.
+
 ## Installing on the Switch
 
 1. Remove ldn_mitm if you have it: delete `atmosphere/contents/4200000000000010`
