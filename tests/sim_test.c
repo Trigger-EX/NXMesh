@@ -184,6 +184,25 @@ static void t_basic(void) {
     sim_rx *last = &h->rx[h->n_rx - 1];
     CHECK(last->broadcast && last->sport == 1111 && last->dport == 2222 && last->len == 8, "broadcast frame intact");
     CHECK(h->rx[0].sport == 30001 || h->rx[0].sport == 30002, "source port preserved");
+
+    /* a big datagram (SSBU unicasts up to ~1456 B in the lobby) is split on
+     * the wire and arrives whole; nothing near 1500 bytes is ever sent */
+    {
+        static uint8_t big[1456];
+        for (size_t i = 0; i < sizeof(big); i++) big[i] = (uint8_t)(i * 7 + 3);
+        nxm_put32(big, 0xB16B00B5u);
+        nxm_put32(big + sizeof(big) - 4, 0x7A11E4D5u);
+        s.max_client_tx = 0;
+        int before = h->n_rx;
+        CHECK(nxm_client_send(&a->cli, 0, 4444, 5555, big, sizeof(big), s.now_us) == 1, "big send");
+        sim_run(&s, 200 * MS);
+        bool got = false;
+        for (int i = before; i < h->n_rx; i++)
+            if (h->rx[i].len == sizeof(big) && h->rx[i].tag == 0xB16B00B5u && h->rx[i].tail == 0x7A11E4D5u && h->rx[i].sport == 4444)
+                got = true;
+        CHECK(got, "big datagram reassembled whole");
+        CHECK(s.max_client_tx <= 1240, "largest packet on the wire %zu bytes", s.max_client_tx);
+    }
     nxm_stats st;
     nxm_client_get_stats(&a->cli, s.now_us, &st);
     CHECK(st.peers[0].path == NXM_PATH_DIRECT && st.peers[2].path == NXM_PATH_DIRECT, "direct paths");

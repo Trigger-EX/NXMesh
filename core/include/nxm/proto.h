@@ -92,6 +92,14 @@ enum nxm_close_reason {
 #define NXM_PUNCH_F_REPLY 0x01
 #define NXM_PUNCH_F_RELAYED 0x02
 #define NXM_FRAME_F_BROADCAST 0x01
+/* A game datagram bigger than NXM_SPLIT_THRESHOLD travels as two frames with
+ * consecutive sequence numbers: PART1 then PART2. Some home routers mangle
+ * the UDP checksum of packets near 1500 bytes (seen: every one of them dropped
+ * on the way to the server), and the Switch's own path MTU is about 1400, so
+ * nothing on the wire gets near that size. */
+#define NXM_FRAME_F_PART1 0x02
+#define NXM_FRAME_F_PART2 0x04
+#define NXM_SPLIT_THRESHOLD 1100
 
 /* IPv4 endpoint, host byte order. */
 typedef struct {

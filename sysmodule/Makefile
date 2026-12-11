@@ -16,8 +16,18 @@ DBG_DIR     :=  $(OUTDIR)/nxdbg-sd/atmosphere/contents/42000000000000DB
 
 $(TOPTARGETS): PACK
 
-$(SUBFOLDERS):
+$(SUBFOLDERS): | patch-libs
 	$(MAKE) -C $@ $(MAKECMDGOALS)
+
+# Fixes to the Atmosphere-libs submodule we cannot ship upstream from here.
+# Applied once; a patch that is already in skips cleanly.
+patch-libs:
+	@ for p in $(sort $(wildcard patches/*.patch)); do \
+	    if git -C Atmosphere-libs apply --check ../$$p 2>/dev/null; then \
+	        git -C Atmosphere-libs apply ../$$p && echo "applied $$p"; \
+	    elif git -C Atmosphere-libs apply --reverse --check ../$$p 2>/dev/null; then :; \
+	    else echo "error: $$p does not apply to Atmosphere-libs" >&2; exit 1; fi; \
+	done
 
 $(KIPS): Atmosphere-libs/libstratosphere
 
@@ -37,4 +47,4 @@ PACK: $(SUBFOLDERS)
 	@ touch $(DBG_DIR)/flags/boot2.flag
 #---------------------------------------------------------------------------------
 
-.PHONY: $(TOPTARGETS) $(SUBFOLDERS)
+.PHONY: $(TOPTARGETS) $(SUBFOLDERS) patch-libs

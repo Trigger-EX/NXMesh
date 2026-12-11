@@ -96,6 +96,7 @@ static void client_send(void *user, nxm_addr to, const uint8_t *data, size_t len
     sim *s = n->sim;
     if (n->down) return;
     s->pkts_sent++;
+    if (len > s->max_client_tx) s->max_client_tx = len;
     if (link_drop(s, &n->link)) { s->pkts_lost++; return; }
     uint64_t at = s->now_us + link_delay(s, &n->link);
     /* same LAN: private addresses reach each other without touching the NAT */
@@ -125,6 +126,7 @@ static void client_deliver(void *user, int src_slot, uint16_t sport, uint16_t dp
     r->broadcast = broadcast;
     r->len = (uint16_t)len;
     r->tag = len >= 4 ? nxm_get32(data) : 0;
+    r->tail = len >= 4 ? nxm_get32(data + len - 4) : 0;
     r->at_us = n->sim->now_us;
 }
 
