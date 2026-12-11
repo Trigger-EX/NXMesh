@@ -37,17 +37,17 @@ include $(DEVKITPRO)/libnx/switch_rules
 #   of a homebrew executable (.nro). This is intended to be used for sysmodules.
 #   NACP building is skipped as well.
 #---------------------------------------------------------------------------------
-TARGET_VERSION := $(shell git describe --tags --dirty)
+TARGET_VERSION := $(shell git describe --tags --always --dirty)
 VERSION_DEFINES	:= -DGITDESCVER="\"${TARGET_VERSION}\""
 
-APP_TITLE	:=	ldn_mitm
+APP_TITLE	:=	nxmesh
 APP_VERSION :=	${TARGET_VERSION}
 
 TARGET		:=	$(notdir $(CURDIR))
 BUILD		:=	build
 SOURCES		:=	source
 DATA		:=	data
-INCLUDES	:=	include ../libtesla/include
+INCLUDES	:=	include ../libtesla/include ../common
 
 NO_ICON		:=  1
 

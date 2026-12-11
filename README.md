@@ -118,6 +118,23 @@ Atmosphère does not require a firmware update.
 
 Without a config file, or with `mode = lan`, it behaves like stock ldn_mitm.
 
+### Checking that it works
+
+nxmesh ships a [Tesla](https://github.com/WerWolv/Tesla-Menu) overlay
+(`switch/.overlays/ldnmitm_config.ovl`). With nx-ovlloader and Tesla Menu
+installed, open the overlay menu (default L + D-pad Down + R-stick click) and
+pick **nxmesh**. The top of the page refreshes twice a second:
+
+| Dot | Meaning |
+|---|---|
+| red, *Not running* | the sysmodule did not load |
+| white, *Ready* | internet mode is on; it connects once a game opens local wireless |
+| yellow, *Connecting* / red, *Server unreachable* | the game is in local wireless but the room server does not answer |
+| green, *Online* | connected to the room server, not in a room yet |
+| green, *In room: N players* | one line per other player: **Direct**, **Direct (LAN)** or **Relay** (yellow), with the round-trip time and any loss the game still sees |
+
+Below it are the Enabled and Logging toggles from ldn_mitm.
+
 ## Building the sysmodule
 
 Needs devkitA64 with libnx.
