@@ -102,6 +102,11 @@ typedef struct {
     uint64_t win_start_us;
     uint16_t loss_permille;     /* before redundancy */
     uint16_t residual_permille; /* after redundancy: what the game sees */
+    /* one half of a split datagram, waiting for the other (either may come
+     * first: jitter reorders two packets sent back to back) */
+    bool part_valid, part_is2;
+    uint16_t part_seq, part_len, part_sport, part_dport;
+    uint8_t part_data[NXM_MAX_PAYLOAD];
     /* counters */
     uint64_t tx_frames, tx_relayed, rx_frames, rx_recovered, rx_dup;
 } nxm_peer;

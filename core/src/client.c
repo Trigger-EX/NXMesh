@@ -339,60 +339,73 @@ static bool rx_accept(nxm_peer *p, uint16_t seq) {
     return true;
 }
 
+/* One frame to one peer, carrying recent frames as redundancy. */
+static void send_frame(nxm_client *c, int slot, uint16_t src_port, uint16_t dst_port, uint8_t flags,
+                       const uint8_t *data, size_t len, uint64_t now_us) {
+    nxm_peer *p = &c->peers[slot];
+    uint8_t red = peer_redundancy(c, p);
+    if (red > p->hist_count) red = p->hist_count;
+
+    uint8_t pkt[NXM_MAX_PACKET];
+    nxm_wr w;
+    nxm_wr_init(&w, pkt, sizeof(pkt));
+    nxm_wr_hdr(&w, NXM_T_DATA, c->room_key);
+    nxm_wr_u8(&w, (uint8_t)c->my_slot);
+    nxm_wr_u8(&w, (uint8_t)slot);
+    nxm_wr_u16(&w, p->tx_seq);
+    size_t nframes_pos = w.pos;
+    nxm_wr_u8(&w, 1);
+    nxm_wr_u8(&w, 0);
+    nxm_wr_u16(&w, (uint16_t)len);
+    nxm_wr_u16(&w, src_port);
+    nxm_wr_u16(&w, dst_port);
+    nxm_wr_u8(&w, flags);
+    nxm_wr_bytes(&w, data, len);
+    uint8_t nframes = 1;
+    for (uint8_t i = 0; i < red; i++) {
+        /* hist_head points at the slot the next frame goes into */
+        const nxm_frame *f = &p->hist[(p->hist_head + NXM_MAX_REDUNDANCY - 1 - i) % NXM_MAX_REDUNDANCY];
+        if (w.pos + FRAME_HDR + f->len > NXM_REDUNDANCY_BUDGET) break;
+        nxm_wr_u16(&w, f->len);
+        nxm_wr_u16(&w, f->sport);
+        nxm_wr_u16(&w, f->dport);
+        nxm_wr_u8(&w, f->flags);
+        nxm_wr_bytes(&w, f->data, f->len);
+        nframes++;
+    }
+    if (w.err) return;
+    pkt[nframes_pos] = nframes;
+    send_to_peer(c, slot, pkt, w.pos, now_us, true);
+
+    nxm_frame *h = &p->hist[p->hist_head];
+    h->len = (uint16_t)len;
+    h->sport = src_port;
+    h->dport = dst_port;
+    h->flags = flags;
+    memcpy(h->data, data, len);
+    p->hist_head = (uint8_t)((p->hist_head + 1) % NXM_MAX_REDUNDANCY);
+    if (p->hist_count < NXM_MAX_REDUNDANCY) p->hist_count++;
+    p->tx_seq++;
+    p->tx_frames++;
+}
+
 int nxm_client_send(nxm_client *c, int dst_slot, uint16_t src_port, uint16_t dst_port, const uint8_t *data,
                     size_t len, uint64_t now_us) {
     if (!c->in_room || len > NXM_MAX_PAYLOAD) return 0;
     bool bc = dst_slot == NXM_SLOT_BROADCAST;
     if (!bc && (dst_slot < 0 || dst_slot >= NXM_MAX_NODES)) return 0;
+    uint8_t flags = bc ? NXM_FRAME_F_BROADCAST : 0;
     int sent = 0;
     for (int slot = 0; slot < NXM_MAX_NODES; slot++) {
         if (slot == c->my_slot || !c->peers[slot].present) continue;
         if (!bc && slot != dst_slot) continue;
-        nxm_peer *p = &c->peers[slot];
-        uint8_t red = peer_redundancy(c, p);
-        if (red > p->hist_count) red = p->hist_count;
-
-        uint8_t pkt[NXM_MAX_PACKET];
-        nxm_wr w;
-        nxm_wr_init(&w, pkt, sizeof(pkt));
-        nxm_wr_hdr(&w, NXM_T_DATA, c->room_key);
-        nxm_wr_u8(&w, (uint8_t)c->my_slot);
-        nxm_wr_u8(&w, (uint8_t)slot);
-        nxm_wr_u16(&w, p->tx_seq);
-        size_t nframes_pos = w.pos;
-        nxm_wr_u8(&w, 1);
-        nxm_wr_u8(&w, 0);
-        nxm_wr_u16(&w, (uint16_t)len);
-        nxm_wr_u16(&w, src_port);
-        nxm_wr_u16(&w, dst_port);
-        nxm_wr_u8(&w, bc ? NXM_FRAME_F_BROADCAST : 0);
-        nxm_wr_bytes(&w, data, len);
-        uint8_t nframes = 1;
-        for (uint8_t i = 0; i < red; i++) {
-            /* hist_head points at the slot the next frame goes into */
-            const nxm_frame *f = &p->hist[(p->hist_head + NXM_MAX_REDUNDANCY - 1 - i) % NXM_MAX_REDUNDANCY];
-            if (w.pos + FRAME_HDR + f->len > NXM_REDUNDANCY_BUDGET) break;
-            nxm_wr_u16(&w, f->len);
-            nxm_wr_u16(&w, f->sport);
-            nxm_wr_u16(&w, f->dport);
-            nxm_wr_u8(&w, f->flags);
-            nxm_wr_bytes(&w, f->data, f->len);
-            nframes++;
+        if (len > NXM_SPLIT_THRESHOLD) {
+            size_t half = len / 2;
+            send_frame(c, slot, src_port, dst_port, flags | NXM_FRAME_F_PART1, data, half, now_us);
+            send_frame(c, slot, src_port, dst_port, flags | NXM_FRAME_F_PART2, data + half, len - half, now_us);
+        } else {
+            send_frame(c, slot, src_port, dst_port, flags, data, len, now_us);
         }
-        if (w.err) continue;
-        pkt[nframes_pos] = nframes;
-        send_to_peer(c, slot, pkt, w.pos, now_us, true);
-
-        nxm_frame *h = &p->hist[p->hist_head];
-        h->len = (uint16_t)len;
-        h->sport = src_port;
-        h->dport = dst_port;
-        h->flags = bc ? NXM_FRAME_F_BROADCAST : 0;
-        memcpy(h->data, data, len);
-        p->hist_head = (uint8_t)((p->hist_head + 1) % NXM_MAX_REDUNDANCY);
-        if (p->hist_count < NXM_MAX_REDUNDANCY) p->hist_count++;
-        p->tx_seq++;
-        p->tx_frames++;
         sent++;
     }
     return sent;
@@ -496,8 +509,34 @@ static void on_data(nxm_client *c, nxm_addr from, uint32_t key, nxm_rd *r, uint6
         p->win_delivered++;
         if (i == 0) p->win_primary++;
         else p->rx_recovered++;
-        c->cb.deliver(c->cb.user, src, fr[i].sport, fr[i].dport, (fr[i].flags & NXM_FRAME_F_BROADCAST) != 0,
-                      fr[i].data, fr[i].len);
+        bool bcast = (fr[i].flags & NXM_FRAME_F_BROADCAST) != 0;
+        if (fr[i].flags & (NXM_FRAME_F_PART1 | NXM_FRAME_F_PART2)) {
+            bool is2 = (fr[i].flags & NXM_FRAME_F_PART2) != 0;
+            uint16_t want = is2 ? (uint16_t)(s - 1) : (uint16_t)(s + 1);
+            bool pair = p->part_valid && p->part_is2 != is2 && p->part_seq == want && p->part_sport == fr[i].sport &&
+                        p->part_dport == fr[i].dport && p->part_len + fr[i].len <= NXM_MAX_PAYLOAD;
+            if (!pair) {
+                /* keep this half until its other half shows up */
+                memcpy(p->part_data, fr[i].data, fr[i].len);
+                p->part_len = fr[i].len;
+                p->part_seq = s;
+                p->part_is2 = is2;
+                p->part_sport = fr[i].sport;
+                p->part_dport = fr[i].dport;
+                p->part_valid = true;
+                continue;
+            }
+            p->part_valid = false;
+            if (is2) {
+                memcpy(p->part_data + p->part_len, fr[i].data, fr[i].len);
+            } else {
+                memmove(p->part_data + fr[i].len, p->part_data, p->part_len);
+                memcpy(p->part_data, fr[i].data, fr[i].len);
+            }
+            c->cb.deliver(c->cb.user, src, fr[i].sport, fr[i].dport, bcast, p->part_data, p->part_len + fr[i].len);
+        } else {
+            c->cb.deliver(c->cb.user, src, fr[i].sport, fr[i].dport, bcast, fr[i].data, fr[i].len);
+        }
         /* the callback may not tear the room down under us, but be safe */
         if (!c->in_room) return;
     }
