@@ -1,0 +1,106 @@
+# Air bridge: unmodded Switches in nxmesh rooms
+
+The air bridge lets a Switch **without** the sysmodule play in an nxmesh room.
+A small Linux box (tested: Raspberry Pi Zero W) sits next to the unmodded
+console with a USB Wi-Fi adapter. The console hosts an ordinary local wireless
+session; the bridge puts that session on nxmesh, and modded players anywhere
+join it as if they were in the room.
+
+```
+ unmodded Switch  ~~ local wireless ~~  Pi + RTL8812AU  ==== internet ====  modded Switches
+   (hosts)          one station per         nxmesh-bridge                   (nxmesh sysmodule)
+                    remote player
+```
+
+How it works:
+
+- The bridge creates a **bridged room** that mirrors the console's session
+  (same game, session id and advertisement data), with the console as node 0.
+- When a modded player joins, the server holds them and asks the bridge
+  first. The bridge joins the console's network over the air in that player's
+  name, using the game's passphrase the player's sysmodule sent along, and
+  tells the server the address the console gave it. Only then is the player
+  admitted, with that address, so every player sees the same addresses.
+- Game traffic: what the console sends to a remote player's address is read
+  off that player's station interface and sent over nxmesh; what a remote
+  player sends to the console is written onto their station interface with
+  their address as the source.
+
+Limits:
+
+- The console must **host**. Joining a session hosted by a modded player is
+  not supported (that needs an access point mode the adapter's driver lacks).
+- One RTL8812AU carries **two** remote players (the driver patch allows two
+  stations). That is the "two modded + one unmodded" room.
+- The game is Super Smash Bros. Ultimate by default (`--lcid` for others).
+- Fragmented datagrams from the console are not reassembled (SSBU's are small).
+
+## What you need
+
+- Raspberry Pi (Zero W is enough) on Ethernet or its own Wi-Fi, running
+  Raspberry Pi OS.
+- An RTL8812AU USB adapter (`0bda:8812`), with the patched rtw88 driver below.
+- `prod.keys` dumped from **your own** console with Lockpick_RCM. It stays on
+  the Pi; never share it.
+- Python 3.12+ with `pip install ldn==0.0.22` (kinnay's LDN library).
+- The modded players on a sysmodule build that includes bridged-room support.
+
+## 1. Driver
+
+The in-kernel rtw88 allows one station per adapter and does encryption in
+hardware keyed by the access point's address, so two stations on one network
+collide. `rtw88-dual-sta.patch` adds two module options, both off by default:
+`dual_sta=1` (two stations) and `sw_crypto=1` (let mac80211 do CCMP).
+
+```sh
+sudo apt install raspberrypi-kernel-headers git build-essential
+git clone https://github.com/lwfinger/rtw88 && cd rtw88
+git checkout f1dd7c3
+git apply /path/to/nxmesh/bridge/rtw88-dual-sta.patch
+# kernels older than 6.12 need the compat shim:
+make -C /lib/modules/$(uname -r)/build M=$PWD \
+     KCFLAGS="-include /path/to/nxmesh/bridge/compat61.h" \
+     rtw_core.ko rtw_usb.ko rtw_88xxa.ko rtw_8812a.ko rtw_8812au.ko
+sudo mkdir -p /lib/modules/$(uname -r)/updates/rtw88
+sudo cp rtw_*.ko /lib/modules/$(uname -r)/updates/rtw88/
+sudo mkdir -p /lib/firmware/rtw88 && sudo cp firmware/rtw8812a_fw.bin /lib/firmware/rtw88/
+sudo depmod -a
+```
+
+Keep `wpa_supplicant` off the station interfaces: add `denyinterfaces ldn*`
+to `/etc/dhcpcd.conf` (it only affects interfaces named `ldn*`).
+
+## 2. Build
+
+```sh
+make build/nxmesh-bridge
+```
+
+## 3. Run
+
+```sh
+sudo bridge/ldn-mode.sh           # prints e.g. "LDN mode on phy2"
+sudo build/nxmesh-bridge --server <server>:11453 --lobby <lobby> \
+     --keys /root/prod.keys --phy phy2
+```
+
+`ldn-mode.sh` reloads the driver with both options, removes the adapter's
+normal interface and firewalls the `ldn*` interfaces so the Pi itself stays
+silent on the console's network. `sudo bridge/normal-mode.sh` gives you the
+adapter back as an ordinary Wi-Fi adapter. Neither survives a reboot.
+
+Then open a local wireless arena on the unmodded console. The bridge log shows
+`console session found` and `bridged room open`; the modded players find the
+session in their scan and join it the usual way.
+
+## Files
+
+- `nxmesh-bridge.c`: the daemon (nxmesh client as the room's host, raw data path).
+- `air_frame.c`: Ethernet/IPv4/UDP frames (tested in `tests/air_test.c`).
+- `ldn_air.py`: radio helper: scans for the console and joins it once per
+  remote player; the daemon starts it.
+- `ldn-mode.sh`, `normal-mode.sh`: adapter mode switch.
+- `rtw88-dual-sta.patch`, `compat61.h`: driver patch and build shim.
+
+`tests/bridge_test.py` runs the whole control path on loopback with a
+pretend radio (`tests/fake_air.py`), no Wi-Fi needed.
