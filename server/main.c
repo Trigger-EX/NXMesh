@@ -13,6 +13,7 @@
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
@@ -47,7 +48,13 @@ static void do_send(void *user, nxm_addr to, const uint8_t *data, size_t len) {
     sa.sin_family = AF_INET;
     sa.sin_addr.s_addr = htonl(to.ip);
     sa.sin_port = htons(to.port);
-    sendto(g_fd, data, len, 0, (struct sockaddr *)&sa, sizeof(sa));
+    if (sendto(g_fd, data, len, 0, (struct sockaddr *)&sa, sizeof(sa)) < 0) {
+        static unsigned long fails;
+        /* log the first few and then every 1000th, so a bad path is visible */
+        if (fails++ < 5 || fails % 1000 == 0)
+            fprintf(stderr, "sendto %u.%u.%u.%u:%u len %zu failed: %s (%lu so far)\n", to.ip >> 24, (to.ip >> 16) & 255,
+                    (to.ip >> 8) & 255, to.ip & 255, to.port, len, strerror(errno), fails);
+    }
 }
 
 static void rand_bytes(void *user, uint8_t *out, size_t len) {
@@ -176,6 +183,15 @@ int main(int argc, char **argv) {
     setsockopt(g_fd, SOL_SOCKET, SO_SNDBUF, &buf, sizeof(buf));
     int tos = 0xB8;
     setsockopt(g_fd, IPPROTO_IP, IP_TOS, &tos, sizeof(tos));
+#ifdef IP_MTU_DISCOVER
+    /* Relayed game frames run up to ~1490 bytes. With path MTU discovery on,
+     * Linux sets DF and silently drops anything over a smaller cached path MTU
+     * (a VPN, PPPoE or a second router on the way), which broke joining: the
+     * big join packets vanished while small ones got through. Let the kernel
+     * fragment instead. */
+    int pmtu = IP_PMTUDISC_DONT;
+    setsockopt(g_fd, IPPROTO_IP, IP_MTU_DISCOVER, &pmtu, sizeof(pmtu));
+#endif
     if (bind(g_fd, (struct sockaddr *)&sa, sizeof(sa)) != 0) { perror("bind"); return 1; }
 
     signal(SIGINT, on_signal);

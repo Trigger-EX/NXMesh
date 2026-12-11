@@ -652,6 +652,17 @@ static void t_security(void) {
         for (size_t i = 0; i + 16 <= sizeof(s.srv->rxbuf); i++)
             if (!memcmp(s.srv->rxbuf + i, MARK, 16)) in_srv = true;
         CHECK(!in_srv, "server decrypted peer game data");
+        /* the biggest datagram a game can send still fits through the relay
+         * with both layers of encryption on it */
+        {
+            uint8_t big[NXM_MAX_PAYLOAD];
+            memset(big, 0x5A, sizeof(big));
+            nxm_put32(big, 0xB16B16);
+            clear_rx(&s);
+            CHECK(nxm_client_send(&a->cli, 0, 30000, 30000, big, sizeof(big), s.now_us) == 1, "big send accepted");
+            sim_run(&s, 300 * MS);
+            CHECK(count_tag(h, 1, 0xB16B16) == 1 && h->rx[0].len == NXM_MAX_PAYLOAD, "max-size datagram relayed (%d)", count_tag(h, 1, 0xB16B16));
+        }
         sim_free(&s);
     }
     {
