@@ -69,6 +69,8 @@ typedef struct nxm_node {
     uint64_t drop_rng;
     nxm_proxy proxies[NXM_NODE_MAX_PROXIES];
     uint64_t dropped_oversize, proxy_errors;
+    /* tunnel socket broken (Wi-Fi changed or dropped): reopened, rate-limited */
+    uint64_t last_reopen_us, tunnel_reopens;
     uint8_t rxbuf[NXM_MAX_PACKET + 64];
 } nxm_node;
 

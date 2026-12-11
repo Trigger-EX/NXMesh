@@ -240,7 +240,12 @@ void nxm_node_poll(nxm_node *n, int timeout_ms) {
     }
     unlock(&n->lock);
 
+    uint64_t poll_start = nxm_now_us();
     int rc = poll(fds, (nfds_t)nfds, timeout_ms);
+    bool got_packet = false;
+    /* POLLERR/POLLHUP/POLLNVAL on the tunnel: the network under it went away
+     * (Wi-Fi switched or dropped). poll() then returns at once, every time. */
+    bool tunnel_broken = fds[0].fd < 0 || rc < 0 || (rc > 0 && (fds[0].revents & (POLLERR | POLLHUP | POLLNVAL)));
 
     lock(&n->lock);
     uint64_t now = nxm_now_us();
@@ -253,7 +258,11 @@ void nxm_node_poll(nxm_node *n, int timeout_ms) {
                 socklen_t sl = sizeof(sa);
                 if (idx[f] < 0) {
                     ssize_t len = recvfrom(n->tunnel_fd, n->rxbuf, sizeof(n->rxbuf), 0, (struct sockaddr *)&sa, &sl);
-                    if (len < 0) break;
+                    if (len < 0) {
+                        if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) tunnel_broken = true;
+                        break;
+                    }
+                    got_packet = true;
                     if (test_drop(n)) continue;
                     nxm_addr from = {ntohl(sa.sin_addr.s_addr), ntohs(sa.sin_port)};
                     nxm_client_on_packet(&n->cli, from, n->rxbuf, (size_t)len, now);
@@ -263,6 +272,7 @@ void nxm_node_poll(nxm_node *n, int timeout_ms) {
                     if (!p->used || p->fd != fds[f].fd) break;
                     ssize_t len = recvfrom(p->fd, n->rxbuf, sizeof(n->rxbuf), 0, (struct sockaddr *)&sa, &sl);
                     if (len < 0) break;
+                    got_packet = true;
                     /* only the local game may speak through a proxy socket */
                     if (ntohl(sa.sin_addr.s_addr) != n->cfg.local_ip) continue;
                     if ((size_t)len > NXM_MAX_PAYLOAD) { n->dropped_oversize++; continue; }
@@ -274,8 +284,42 @@ void nxm_node_poll(nxm_node *n, int timeout_ms) {
             }
         }
     }
+    if (tunnel_broken && now - n->last_reopen_us >= 1000000ull) {
+        /* Replace the socket rather than keep polling a dead one. Same port if
+         * possible, so the server and peers keep recognising us. If the new
+         * network takes too long, the server times the room out and the game
+         * sees an ordinary disconnect instead of a stuck console. */
+        n->last_reopen_us = now;
+        if (n->tunnel_fd >= 0) close(n->tunnel_fd);
+        n->tunnel_fd = -1;
+        uint16_t port = 0;
+        int fd = udp_socket(0, n->tunnel_port, &port);
+        if (fd < 0) fd = udp_socket(0, 0, &port);
+        if (fd >= 0) {
+            n->tunnel_fd = fd;
+            n->tunnel_port = port;
+            n->tunnel_reopens++;
+            int tos = 0xB8;
+            setsockopt(fd, IPPROTO_IP, IP_TOS, &tos, sizeof(tos));
+            int buf = 256 * 1024;
+            setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &buf, sizeof(buf));
+        }
+        unlock(&n->lock);
+        nlog(n, fd >= 0 ? "tunnel socket broke (network changed?); reopened on port %u" :
+                          "tunnel socket broke and cannot be reopened yet (errno %d)", fd >= 0 ? port : errno);
+        lock(&n->lock);
+    }
     nxm_client_tick(&n->cli, now);
     unlock(&n->lock);
+
+    /* Fail safe: never spin. The pump runs above the game's and the system's
+     * threads, so a poll() that keeps returning at once (a broken socket, an
+     * error) would starve the console's display and HOME button. If nothing
+     * arrived, wait out the rest of the timeout. */
+    if (!got_packet && timeout_ms > 0) {
+        uint64_t spent_ms = (nxm_now_us() - poll_start) / 1000ull;
+        if (spent_ms < (uint64_t)timeout_ms) nxm_sleep_ms((unsigned)((uint64_t)timeout_ms - spent_ms));
+    }
 }
 
 /* ------------------------------------------------------------------ */
