@@ -95,6 +95,25 @@ Then open a local wireless arena on the unmodded console. The bridge log shows
 `console session found` and `bridged room open`; the modded players find the
 session in their scan and join it the usual way.
 
+## 4. Make it plug-and-play
+
+To hand the Pi to the unmodded player so that they only plug it into their
+router and the wall, install it as a service once, while you still have a shell:
+
+```sh
+sudo bridge/install.sh --server <PUBLIC server address>:11453 --lobby <lobby> \
+     --keys ~/air/prod.keys --python /opt/ldn-venv/bin/python
+```
+
+From then on it starts at every boot: it switches the adapter to LDN mode,
+connects to the server, waits for the console's arena and opens the room by
+itself, and restarts on any failure (adapter unplugged, network late). Use the
+server's **public** address, since the Pi will be on someone else's network.
+The kernel packages are put on hold, because the driver is built for the
+running kernel. `install.sh` copies what it needs to `/opt/nxmesh-bridge`; run it
+again after a `git pull` to update. Settings: `/etc/nxmesh/bridge.conf`.
+Logs: `journalctl -u nxmesh-bridge -f`.
+
 ## Files
 
 - `nxmesh-bridge.c`: the daemon (nxmesh client as the room's host, raw data path).
@@ -102,6 +121,7 @@ session in their scan and join it the usual way.
 - `ldn_air.py`: radio helper: scans for the console and joins it once per
   remote player; the daemon starts it.
 - `ldn-mode.sh`, `normal-mode.sh`: adapter mode switch.
+- `install.sh`, `nxmesh-bridge.service`: run as a boot service.
 - `rtw88-dual-sta.patch`, `compat61.h`: driver patch and build shim.
 
 `tests/bridge_test.py` runs the whole control path on loopback with a
