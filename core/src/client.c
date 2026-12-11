@@ -195,8 +195,8 @@ int nxm_client_leave(nxm_client *c, uint64_t now_us) {
     return req_commit(c, &w, now_us);
 }
 
-static void send_join_answer(nxm_client *c, uint32_t ask_id, uint8_t status, uint32_t ip) {
-    uint8_t buf[32];
+static void send_join_answer(nxm_client *c, uint32_t ask_id, uint8_t status, uint32_t ip, const uint8_t *mac) {
+    uint8_t buf[40];
     nxm_wr w;
     nxm_wr_init(&w, buf, sizeof(buf));
     nxm_wr_hdr(&w, NXM_T_JOIN_ANSWER, c->client_id);
@@ -204,10 +204,12 @@ static void send_join_answer(nxm_client *c, uint32_t ask_id, uint8_t status, uin
     nxm_wr_u32(&w, ask_id);
     nxm_wr_u8(&w, status);
     nxm_wr_u32(&w, ip);
+    if (mac) nxm_wr_bytes(&w, mac, 6); /* optional tail */
     tx(c, c->cfg.server, buf, w.pos);
 }
 
-void nxm_client_join_answer(nxm_client *c, uint32_t ask_id, uint8_t status, uint32_t ip, uint64_t now_us) {
+void nxm_client_join_answer(nxm_client *c, uint32_t ask_id, uint8_t status, uint32_t ip, const uint8_t *mac,
+                            uint64_t now_us) {
     (void)now_us;
     if (!c->in_room || c->my_slot != 0 || ask_id == 0) return;
     for (size_t i = 0; i < sizeof(c->asks) / sizeof(c->asks[0]); i++) {
@@ -215,8 +217,10 @@ void nxm_client_join_answer(nxm_client *c, uint32_t ask_id, uint8_t status, uint
         c->asks[i].answered = true;
         c->asks[i].status = status;
         c->asks[i].ip = ip;
+        c->asks[i].has_mac = mac != NULL;
+        if (mac) memcpy(c->asks[i].mac, mac, 6);
     }
-    if (c->conn == NXM_CONN_ONLINE) send_join_answer(c, ask_id, status, ip);
+    if (c->conn == NXM_CONN_ONLINE) send_join_answer(c, ask_id, status, ip, mac);
 }
 
 static void on_join_ask(nxm_client *c, nxm_rd *r) {
@@ -234,7 +238,8 @@ static void on_join_ask(nxm_client *c, nxm_rd *r) {
     const size_t n = sizeof(c->asks) / sizeof(c->asks[0]);
     for (size_t i = 0; i < n; i++) {
         if (c->asks[i].id != ask) continue;
-        if (c->asks[i].answered) send_join_answer(c, ask, c->asks[i].status, c->asks[i].ip);
+        if (c->asks[i].answered)
+            send_join_answer(c, ask, c->asks[i].status, c->asks[i].ip, c->asks[i].has_mac ? c->asks[i].mac : NULL);
         return; /* still deciding */
     }
     size_t k = c->asks_next++ % n;
@@ -243,7 +248,7 @@ static void on_join_ask(nxm_client *c, nxm_rd *r) {
     if (!c->cb.join_ask) {
         c->asks[k].answered = true;
         c->asks[k].status = NXM_E_REJECTED;
-        send_join_answer(c, ask, NXM_E_REJECTED, 0);
+        send_join_answer(c, ask, NXM_E_REJECTED, 0, NULL);
         return;
     }
     c->cb.join_ask(c->cb.user, ask, slot, name, lcv, pass_len ? pass : (const uint8_t *)"", pass_len);

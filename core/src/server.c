@@ -122,11 +122,12 @@ static void room_recount(nxm_srv_room *r) {
 }
 
 static void room_set_node(nxm_srv_room *r, int slot, const nxm_srv_client *c, const uint8_t *username, uint16_t lcv,
-                          uint32_t ip) {
+                          uint32_t ip, const uint8_t *mac) {
     uint8_t *node = nxm_ni_node(r->netinfo, slot);
     memset(node, 0, NXM_NODE_SIZE);
     nxm_put32(node + NXM_NODE_IP, ip ? ip : nxm_slot_ip(slot));
-    nxm_fake_mac(node + NXM_NODE_MAC, c->id);
+    if (mac) memcpy(node + NXM_NODE_MAC, mac, 6);
+    else nxm_fake_mac(node + NXM_NODE_MAC, c->id);
     memcpy(node + NXM_NODE_USERNAME, username, NXM_USERNAME_SIZE);
     node[NXM_NODE_USERNAME + NXM_USERNAME_SIZE - 1] = 0;
     nxm_put16(node + NXM_NODE_LCV, lcv);
@@ -362,7 +363,15 @@ static void on_create(nxm_server *s, nxm_srv_client *c, nxm_rd *r, uint64_t now_
         memcpy(out + NXM_NI_SESSION_ID, &a, 8);
         memcpy(out + NXM_NI_SESSION_ID + 8, &b, 8);
     }
-    nxm_fake_mac(out + NXM_NI_BSSID, c->id);
+    /* a bridged room is the real console's network: keep its addresses */
+    static const uint8_t zero_mac[6];
+    const bool real_bssid = room->bridged && memcmp(ni + NXM_NI_BSSID, zero_mac, 6) != 0;
+    const uint8_t *host_mac = room->bridged && memcmp(ni + NXM_NI_NODES + NXM_NODE_MAC, zero_mac, 6) != 0
+                                  ? ni + NXM_NI_NODES + NXM_NODE_MAC
+                                  : NULL;
+    uint8_t host_mac_copy[6];
+    if (host_mac) memcpy(host_mac_copy, host_mac, 6);
+    if (!real_bssid) nxm_fake_mac(out + NXM_NI_BSSID, c->id);
     if (out[NXM_NI_NODE_COUNT_MAX] == 0 || out[NXM_NI_NODE_COUNT_MAX] > NXM_MAX_NODES) out[NXM_NI_NODE_COUNT_MAX] = NXM_MAX_NODES;
     if (nxm_get16(out + NXM_NI_ADV_SIZE) > NXM_ADV_MAX) nxm_put16(out + NXM_NI_ADV_SIZE, NXM_ADV_MAX);
     if (out[NXM_NI_SSID] > 32) out[NXM_NI_SSID] = 32;
@@ -373,7 +382,7 @@ static void on_create(nxm_server *s, nxm_srv_client *c, nxm_rd *r, uint64_t now_
     uint16_t lcv = nxm_get16(ni + NXM_NI_NODES + NXM_NODE_LCV);
     memset(out + NXM_NI_NODES, 0, NXM_NODE_SIZE * NXM_MAX_NODES);
     room->members[0] = client_index(s, c);
-    room_set_node(room, 0, c, username, lcv, host_ip);
+    room_set_node(room, 0, c, username, lcv, host_ip, host_mac ? host_mac_copy : NULL);
     room_recount(room);
 
     c->room = ri;
@@ -459,7 +468,7 @@ static void on_join(nxm_server *s, nxm_srv_client *c, nxm_rd *r, uint64_t now_us
         return;
     }
     room->members[slot] = client_index(s, c);
-    room_set_node(room, slot, c, username, lcv, 0);
+    room_set_node(room, slot, c, username, lcv, 0, NULL);
     room_recount(room);
     c->room = (int)(room - s->rooms);
     c->slot = slot;
@@ -474,6 +483,10 @@ static void on_join_answer(nxm_server *s, nxm_srv_client *host, nxm_rd *r, uint6
     uint32_t ask = nxm_rd_u32(r);
     uint8_t status = nxm_rd_u8(r);
     uint32_t ip = nxm_rd_u32(r);
+    /* optional tail: the joiner's MAC address on the real network */
+    const uint8_t *mac = nxm_rd_left(r) >= 6 ? nxm_rd_bytes(r, 6) : NULL;
+    uint8_t mac_copy[6];
+    if (mac) memcpy(mac_copy, mac, 6);
     if (r->err || host->room < 0 || host->slot != 0) return;
     nxm_srv_room *room = &s->rooms[host->room];
     if (!room->bridged || room->key != key) return;
@@ -501,7 +514,7 @@ static void on_join_answer(nxm_server *s, nxm_srv_client *host, nxm_rd *r, uint6
     uint16_t lcv = c->pend_lcv;
     pend_end(s, c, 0);
     room->members[slot] = client_index(s, c);
-    room_set_node(room, slot, c, name, lcv, ip);
+    room_set_node(room, slot, c, name, lcv, ip, mac ? mac_copy : NULL);
     room_recount(room);
     c->room = host->room;
     c->slot = slot;

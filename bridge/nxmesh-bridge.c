@@ -364,12 +364,12 @@ static void cb_join_ask(void *user, uint32_t ask, int slot, const char *name, ui
     if (sta_by_ask(ask)) return;
     if (!g.have_net) {
         logf_("join %s: the console's session is gone", name);
-        nxm_client_join_answer(&g.cli, ask, NXM_E_REJECTED, 0, now);
+        nxm_client_join_answer(&g.cli, ask, NXM_E_REJECTED, 0, NULL, now);
         return;
     }
     if (sta_count() >= g.max_stations) {
         logf_("join %s: no free station (max %d)", name, g.max_stations);
-        nxm_client_join_answer(&g.cli, ask, NXM_E_REJECTED, 0, now);
+        nxm_client_join_answer(&g.cli, ask, NXM_E_REJECTED, 0, NULL, now);
         return;
     }
     station *s = NULL;
@@ -506,7 +506,7 @@ static void on_helper_line(char *line) {
         }
         uint32_t ip;
         if (!parse_ip(w[3], &ip) || !parse_mac(w[4], s->mac)) {
-            nxm_client_join_answer(&g.cli, s->ask, NXM_E_REJECTED, 0, now);
+            nxm_client_join_answer(&g.cli, s->ask, NXM_E_REJECTED, 0, NULL, now);
             sta_close(s, "bad JOINED report");
             return;
         }
@@ -516,19 +516,19 @@ static void on_helper_line(char *line) {
         s->fd = fake_air ? -1 : open_packet_socket(s->ifname, &s->ifindex);
         if (s->fd < 0 && !fake_air) {
             logf_("station %s: no packet socket (%s)", s->ifname, strerror(errno));
-            nxm_client_join_answer(&g.cli, s->ask, NXM_E_REJECTED, 0, now);
+            nxm_client_join_answer(&g.cli, s->ask, NXM_E_REJECTED, 0, NULL, now);
             sta_close(s, "no packet socket");
             return;
         }
         s->joined = true;
         s->since_us = now;
         logf_("station %s joined the console as %s; admitting slot %d", s->ifname, w[3], s->slot);
-        nxm_client_join_answer(&g.cli, s->ask, NXM_OK, ip, now);
+        nxm_client_join_answer(&g.cli, s->ask, NXM_OK, ip, s->mac, now);
     } else if (!strcmp(w[0], "FAIL") && n >= 2) {
         station *s = sta_by_ask((uint32_t)strtoul(w[1], NULL, 10));
         if (!s) return;
         logf_("station %s could not join the console (%s)", s->ifname, n > 2 ? w[2] : "?");
-        nxm_client_join_answer(&g.cli, s->ask, NXM_E_REJECTED, 0, now);
+        nxm_client_join_answer(&g.cli, s->ask, NXM_E_REJECTED, 0, NULL, now);
         s->ask = 0; /* the helper is already done with it */
         if (s->fd >= 0) close(s->fd);
         memset(s, 0, sizeof(*s));

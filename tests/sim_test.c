@@ -597,6 +597,10 @@ static void t_bridged(void) {
     CHECK(nxm_client_create_ex(&h->cli, ni, NXM_CREATE_F_BRIDGED, s.now_us) == NXM_OK, "start bridged create");
     CHECK(wait_req(&s, h, NULL) == NXM_E_BAD_REQUEST, "bridged room without a host address is refused");
     nxm_put32(ni + NXM_NI_NODES + NXM_NODE_IP, AIR_IP(1));
+    static const uint8_t console_mac[6] = {0x7c, 0xbb, 0x8a, 0x01, 0x02, 0x03};
+    static const uint8_t station_mac[6] = {0x02, 0x5e, 0x11, 0x22, 0x33, 0x44};
+    memcpy(ni + NXM_NI_NODES + NXM_NODE_MAC, console_mac, 6);
+    memcpy(ni + NXM_NI_BSSID, console_mac, 6);
     CHECK(nxm_client_create_ex(&h->cli, ni, NXM_CREATE_F_BRIDGED, s.now_us) == NXM_OK, "start bridged create");
     CHECK(wait_req(&s, h, NULL) == NXM_OK, "bridged room created");
     sim_run(&s, 100 * MS);
@@ -612,12 +616,16 @@ static void t_bridged(void) {
     CHECK(h->ask_slot == 1 && strcmp(h->ask_name, "alice") == 0 && h->ask_lcv == 9, "ask carries slot, name, version");
     CHECK(h->ask_pass_len == sizeof(pass) && memcmp(h->ask_pass, pass, sizeof(pass)) == 0,
           "ask carries the joiner's passphrase, terminator included");
-    nxm_client_join_answer(&h->cli, h->ask_id, NXM_OK, AIR_IP(4), s.now_us);
+    nxm_client_join_answer(&h->cli, h->ask_id, NXM_OK, AIR_IP(4), station_mac, s.now_us);
     uint32_t slot = 0;
     CHECK(wait_req(&s, a, &slot) == NXM_OK && slot == 1, "admitted into slot 1");
     sim_run(&s, 300 * MS);
     CHECK(a->cli.in_room && nxm_ni_slot_ip(a->cli.netinfo, 1) == AIR_IP(4) && nxm_ni_slot_ip(a->cli.netinfo, 0) == AIR_IP(1),
           "joiner sees the real network's addresses");
+    CHECK(memcmp(nxm_ni_cnode(a->cli.netinfo, 0) + NXM_NODE_MAC, console_mac, 6) == 0 &&
+              memcmp(a->cli.netinfo + NXM_NI_BSSID, console_mac, 6) == 0 &&
+              memcmp(nxm_ni_cnode(a->cli.netinfo, 1) + NXM_NODE_MAC, station_mac, 6) == 0,
+          "and its MAC addresses: the console's, and the station that stands in for the joiner");
     CHECK(nxm_ni_ip_slot(a->cli.netinfo, AIR_IP(4)) == 1 && nxm_ni_ip_slot(a->cli.netinfo, AIR_IP(1)) == 0 &&
               nxm_ni_ip_slot(a->cli.netinfo, AIR_IP(9)) < 0 && nxm_ni_broadcast(a->cli.netinfo) == AIR_IP(255),
           "address <-> slot mapping follows the room");
@@ -633,17 +641,17 @@ static void t_bridged(void) {
     CHECK(start_join_pass(&s, b, LCID_SMASH, "bob", pass) == NXM_OK, "start join 2");
     sim_run(&s, 500 * MS);
     CHECK(h->n_asks == asks + 1 && h->ask_slot == 2, "second joiner asked for slot 2");
-    nxm_client_join_answer(&h->cli, h->ask_id, NXM_E_REJECTED, 0, s.now_us);
+    nxm_client_join_answer(&h->cli, h->ask_id, NXM_E_REJECTED, 0, NULL, s.now_us);
     CHECK(wait_req(&s, b, NULL) == NXM_E_REJECTED, "host can turn a joiner away");
 
     /* an address outside the room's network, or one in use, is refused */
     CHECK(start_join_pass(&s, b, LCID_SMASH, "bob", pass) == NXM_OK, "start join 3");
     sim_run(&s, 500 * MS);
-    nxm_client_join_answer(&h->cli, h->ask_id, NXM_OK, 0x0A0D0003u, s.now_us);
+    nxm_client_join_answer(&h->cli, h->ask_id, NXM_OK, 0x0A0D0003u, NULL, s.now_us);
     CHECK(wait_req(&s, b, NULL) == NXM_E_REJECTED, "address outside the subnet refused");
     CHECK(start_join_pass(&s, b, LCID_SMASH, "bob", pass) == NXM_OK, "start join 4");
     sim_run(&s, 500 * MS);
-    nxm_client_join_answer(&h->cli, h->ask_id, NXM_OK, AIR_IP(4), s.now_us);
+    nxm_client_join_answer(&h->cli, h->ask_id, NXM_OK, AIR_IP(4), NULL, s.now_us);
     CHECK(wait_req(&s, b, NULL) == NXM_E_REJECTED, "address already in use refused");
 
     /* the host never answers: the server gives up before the joiner does */
@@ -661,7 +669,7 @@ static void t_bridged(void) {
           "old-style join");
     sim_run(&s, 500 * MS);
     CHECK(h->ask_pass_len == 0, "no passphrase given, none passed on");
-    nxm_client_join_answer(&h->cli, h->ask_id, NXM_OK, AIR_IP(5), s.now_us);
+    nxm_client_join_answer(&h->cli, h->ask_id, NXM_OK, AIR_IP(5), NULL, s.now_us);
     CHECK(wait_req(&s, b, &slot) == NXM_OK && slot == 2, "admitted into slot 2");
 
     /* the host leaves while someone waits */

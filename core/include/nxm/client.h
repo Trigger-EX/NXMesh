@@ -186,6 +186,8 @@ typedef struct nxm_client {
         bool answered;
         uint8_t status;
         uint32_t ip;
+        bool has_mac;
+        uint8_t mac[6];
     } asks[2 * NXM_MAX_NODES];
     uint8_t asks_next;
 } nxm_client;
@@ -211,8 +213,10 @@ int nxm_client_join(nxm_client *c, const uint8_t session_id[NXM_SESSION_ID_SIZE]
 int nxm_client_join_ex(nxm_client *c, const uint8_t session_id[NXM_SESSION_ID_SIZE], uint16_t lcv,
                        const char *username, const uint8_t *pass, size_t pass_len, uint64_t now_us);
 /* Bridged-room host: admit (NXM_OK, with the joiner's address on the real
- * network, host byte order) or turn away (any other status) a player. */
-void nxm_client_join_answer(nxm_client *c, uint32_t ask_id, uint8_t status, uint32_t ip, uint64_t now_us);
+ * network, host byte order, and the MAC address it has there, or NULL) or
+ * turn away (any other status) a player. */
+void nxm_client_join_answer(nxm_client *c, uint32_t ask_id, uint8_t status, uint32_t ip, const uint8_t *mac,
+                            uint64_t now_us);
 int nxm_client_leave(nxm_client *c, uint64_t now_us);
 bool nxm_client_req_done(const nxm_client *c, uint8_t *status, uint32_t *value);
 int nxm_client_scan_count(const nxm_client *c);
