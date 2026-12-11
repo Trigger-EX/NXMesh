@@ -315,7 +315,7 @@ static bool cmd_screenshot(void) {
         return reply(MAKERESULT(Module_Libnx, LibnxError_OutOfMemory), NULL, 0);
     }
     u64 size = 0;
-    Result rc = capsscCaptureJpegScreenShot(&size, buf, SCREENSHOT_BUF_SIZE, ViLayerStack_Default, 1000000000LL);
+    Result rc = capsscCaptureJpegScreenShot(&size, buf, SCREENSHOT_BUF_SIZE, ViLayerStack_Screenshot, INT64_MAX);
     if (R_SUCCEEDED(rc) && size > SCREENSHOT_BUF_SIZE) {
         rc = NXDBG_ERR_TOO_LARGE;
     }

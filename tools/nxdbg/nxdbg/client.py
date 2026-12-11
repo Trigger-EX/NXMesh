@@ -10,6 +10,7 @@ from . import protocol as P
 from .transport import TransportError, open_transport
 
 DEFAULT_TIMEOUT_MS = 5000
+WRITE_PIECE = int(os.environ.get("NXDBG_WRITE_PIECE", 4096))
 
 
 class NxdbgError(Exception):
@@ -129,7 +130,9 @@ class Client:
     def write(self, path, data, append=False):
         """Writes in pieces that fit a request; append=False replaces the file."""
         p = P.pack_path(path)
-        room = P.MAX_REQUEST - 4 - len(p)
+        # Large host-to-console requests hung the console's USB reads on real
+        # hardware (Windows, WinUSB); small pieces avoid that.
+        room = min(P.MAX_REQUEST - 4 - len(p), WRITE_PIECE)
         first = True
         pos = 0
         while first or pos < len(data):
