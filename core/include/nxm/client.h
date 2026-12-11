@@ -22,6 +22,8 @@ extern "C" {
 #define NXM_SERVER_SILENT_US (4000 * 1000ull)
 #define NXM_REQ_RETRY_US (250 * 1000ull)
 #define NXM_REQ_TIMEOUT_US (3000 * 1000ull)
+/* A join into a bridged room waits for the host to admit us over the radio. */
+#define NXM_JOIN_TIMEOUT_US (8000 * 1000ull)
 #define NXM_SCAN_TIMEOUT_US (1200 * 1000ull)
 #define NXM_PUNCH_FAST_US (100 * 1000ull)
 #define NXM_PUNCH_FAST_PERIOD_US (3000 * 1000ull)
@@ -66,6 +68,12 @@ typedef struct {
     void (*deliver)(void *user, int src_slot, uint16_t src_port, uint16_t dst_port, bool broadcast,
                     const uint8_t *data, size_t len);
     void (*event)(void *user, int ev, int arg);
+    /* Bridged-room hosts only (may be NULL otherwise): a player wants in. Answer
+     * with nxm_client_join_answer(ask_id, ...), now or later; ask_id names this
+     * one admission (a joiner that tries again gets a new one); repeats are
+     * not reported again. name is NUL-terminated. */
+    void (*join_ask)(void *user, uint32_t ask_id, int slot, const char *name, uint16_t lcv,
+                     const uint8_t *pass, size_t pass_len);
 } nxm_client_cbs;
 
 typedef struct {
@@ -170,6 +178,16 @@ typedef struct nxm_client {
     uint8_t netinfo[NXM_NETINFO_SIZE];
     nxm_peer peers[NXM_MAX_NODES];
     uint64_t last_peer_rx_us;
+
+    /* bridged-room host: asks seen and answers given, so repeats from the
+     * server are answered the same way without asking the embedder again */
+    struct {
+        uint32_t id;
+        bool answered;
+        uint8_t status;
+        uint32_t ip;
+    } asks[2 * NXM_MAX_NODES];
+    uint8_t asks_next;
 } nxm_client;
 
 void nxm_client_init(nxm_client *c, const nxm_client_cfg *cfg, const nxm_client_cbs *cb);
@@ -183,9 +201,18 @@ void nxm_client_tick(nxm_client *c, uint64_t now_us);
  * nxm_client_req_done() while ticking. */
 int nxm_client_scan(nxm_client *c, const uint8_t filter[NXM_SCANFILTER_SIZE], uint64_t now_us);
 int nxm_client_create(nxm_client *c, const uint8_t netinfo[NXM_NETINFO_SIZE], uint64_t now_us);
+/* flags: NXM_CREATE_F_*. A bridged room takes node 0's address from netinfo. */
+int nxm_client_create_ex(nxm_client *c, const uint8_t netinfo[NXM_NETINFO_SIZE], uint8_t flags, uint64_t now_us);
 int nxm_client_update(nxm_client *c, uint8_t policy, bool has_adv, const uint8_t *adv, uint16_t adv_len, uint64_t now_us);
 int nxm_client_join(nxm_client *c, const uint8_t session_id[NXM_SESSION_ID_SIZE], uint16_t lcv,
                     const char *username, uint64_t now_us);
+/* Same, also handing over the game's local wireless passphrase (a bridged
+ * room's host needs it to join the real console's network for us). */
+int nxm_client_join_ex(nxm_client *c, const uint8_t session_id[NXM_SESSION_ID_SIZE], uint16_t lcv,
+                       const char *username, const uint8_t *pass, size_t pass_len, uint64_t now_us);
+/* Bridged-room host: admit (NXM_OK, with the joiner's address on the real
+ * network, host byte order) or turn away (any other status) a player. */
+void nxm_client_join_answer(nxm_client *c, uint32_t ask_id, uint8_t status, uint32_t ip, uint64_t now_us);
 int nxm_client_leave(nxm_client *c, uint64_t now_us);
 bool nxm_client_req_done(const nxm_client *c, uint8_t *status, uint32_t *value);
 int nxm_client_scan_count(const nxm_client *c);

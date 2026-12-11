@@ -47,7 +47,7 @@ namespace ams::mitm::ldn {
             Result setAdvertiseData(const u8 *data, uint16_t size) override;
             Result createNetwork(const SecurityConfig *securityConfig, const UserConfig *userConfig, const NetworkConfig *networkConfig) override;
             Result destroyNetwork() override;
-            Result connect(const NetworkInfo *networkInfo, UserConfig *userConfig, u16 localCommunicationVersion) override;
+            Result connect(const NetworkInfo *networkInfo, UserConfig *userConfig, u16 localCommunicationVersion, const SecurityConfig *securityConfig) override;
             Result disconnect() override;
             Result getNetworkInfo(NetworkInfo *pOutNetwork) override;
             Result getNetworkInfo(NetworkInfo *pOutNetwork, NodeLatestUpdate *pOutUpdates, int bufferCount) override;

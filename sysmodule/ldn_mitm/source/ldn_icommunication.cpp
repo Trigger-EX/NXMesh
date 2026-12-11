@@ -409,7 +409,7 @@ namespace ams::mitm::ldn {
                 .buffers      = { { std::addressof(data), sizeof(NetworkInfo) } },
             );
         } else {
-            rc = this->backend->connect(&data, &param.userConfig, param.localCommunicationVersion);
+            rc = this->backend->connect(&data, &param.userConfig, param.localCommunicationVersion, &param.securityConfig);
         }
         trace::Record("Connect", rc, param.localCommunicationVersion, param.option, "param", std::addressof(param), sizeof(param));
         TraceInfo("Connect.target", rc, std::addressof(data));

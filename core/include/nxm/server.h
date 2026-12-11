@@ -21,6 +21,9 @@ extern "C" {
 
 #define NXM_SRV_CLIENT_TIMEOUT_US (10 * 1000000ull)
 #define NXM_SRV_PUSH_INTERVAL_US (300 * 1000ull)
+/* How long a bridged room's host may take to admit a joiner over the radio.
+ * Under the joiner's own join timeout (NXM_JOIN_TIMEOUT_US). */
+#define NXM_SRV_JOIN_WAIT_US (6000 * 1000ull)
 
 typedef void (*nxm_srv_send_fn)(void *user, nxm_addr to, const uint8_t *data, size_t len);
 typedef void (*nxm_srv_log_fn)(void *user, const char *msg);
@@ -48,6 +51,16 @@ typedef struct {
     uint8_t closed_reason;
     uint32_t closed_key;
     uint64_t last_push_us;
+    /* a join into a bridged room, waiting for the host's answer */
+    bool join_pending;
+    int pend_room, pend_slot;
+    uint16_t pend_req_id;
+    uint32_t pend_ask; /* token naming this admission in JOIN_ASK / JOIN_ANSWER */
+    uint64_t pend_since_us, pend_last_ask_us;
+    uint16_t pend_lcv;
+    uint8_t pend_name[NXM_USERNAME_SIZE];
+    uint8_t pend_pass_len;
+    uint8_t pend_pass[NXM_PASSPHRASE_MAX];
 } nxm_srv_client;
 
 typedef struct {
@@ -56,6 +69,8 @@ typedef struct {
     char lobby[NXM_LOBBY_SIZE];
     uint8_t netinfo[NXM_NETINFO_SIZE];
     int members[NXM_MAX_NODES]; /* client index or -1; slot 0 is the host */
+    int pending[NXM_MAX_NODES]; /* bridged rooms: slot held for a joiner the host has not admitted yet */
+    bool bridged;
 } nxm_srv_room;
 
 typedef struct {
@@ -70,6 +85,7 @@ typedef struct nxm_server {
     uint64_t rng;
     uint64_t last_tick_us;
     nxm_srv_stats stats;
+    uint32_t ask_seq;
     nxm_srv_client clients[NXM_SRV_MAX_CLIENTS];
     nxm_srv_room rooms[NXM_SRV_MAX_ROOMS];
 } nxm_server;

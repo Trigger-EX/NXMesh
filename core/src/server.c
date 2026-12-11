@@ -121,10 +121,11 @@ static void room_recount(nxm_srv_room *r) {
     r->netinfo[NXM_NI_NODE_COUNT] = n;
 }
 
-static void room_set_node(nxm_srv_room *r, int slot, const nxm_srv_client *c, const uint8_t *username, uint16_t lcv) {
+static void room_set_node(nxm_srv_room *r, int slot, const nxm_srv_client *c, const uint8_t *username, uint16_t lcv,
+                          uint32_t ip) {
     uint8_t *node = nxm_ni_node(r->netinfo, slot);
     memset(node, 0, NXM_NODE_SIZE);
-    nxm_put32(node + NXM_NODE_IP, nxm_slot_ip(slot));
+    nxm_put32(node + NXM_NODE_IP, ip ? ip : nxm_slot_ip(slot));
     nxm_fake_mac(node + NXM_NODE_MAC, c->id);
     memcpy(node + NXM_NODE_USERNAME, username, NXM_USERNAME_SIZE);
     node[NXM_NODE_USERNAME + NXM_USERNAME_SIZE - 1] = 0;
@@ -141,7 +142,39 @@ static void client_closed(nxm_server *s, nxm_srv_client *c, uint32_t key, uint8_
     mark_push(s, c, now_us);
 }
 
+/* Drop a joiner's pending admission; status != 0 answers its JOIN with it. */
+static void pend_end(nxm_server *s, nxm_srv_client *c, int status) {
+    if (!c->join_pending) return;
+    nxm_srv_room *r = &s->rooms[c->pend_room];
+    if (r->used && r->pending[c->pend_slot] == client_index(s, c)) r->pending[c->pend_slot] = -1;
+    c->join_pending = false;
+    if (status) respond(s, c, c->pend_req_id, NXM_T_JOIN, (uint8_t)status, 0);
+}
+
+static void send_join_ask(nxm_server *s, nxm_srv_client *joiner, uint64_t now_us) {
+    nxm_srv_room *r = &s->rooms[joiner->pend_room];
+    if (r->members[0] < 0) return;
+    nxm_srv_client *host = &s->clients[r->members[0]];
+    uint8_t buf[160];
+    nxm_wr w;
+    nxm_wr_init(&w, buf, sizeof(buf));
+    nxm_wr_hdr(&w, NXM_T_JOIN_ASK, host->id);
+    nxm_wr_u32(&w, r->key);
+    nxm_wr_u32(&w, joiner->pend_ask);
+    nxm_wr_u8(&w, (uint8_t)joiner->pend_slot);
+    nxm_wr_u16(&w, joiner->pend_lcv);
+    nxm_wr_bytes(&w, joiner->pend_name, NXM_USERNAME_SIZE);
+    nxm_wr_u8(&w, joiner->pend_pass_len);
+    nxm_wr_bytes(&w, joiner->pend_pass, joiner->pend_pass_len);
+    if (!w.err) s->send(s->user, host->addr, buf, w.pos);
+    joiner->pend_last_ask_us = now_us;
+}
+
 static void room_destroy(nxm_server *s, nxm_srv_room *r, uint8_t reason, int except_client, uint64_t now_us) {
+    for (int i = 0; i < NXM_MAX_NODES; i++) {
+        int pi = r->pending[i];
+        if (pi >= 0) pend_end(s, &s->clients[pi], NXM_E_NO_ROOM);
+    }
     for (int i = 0; i < NXM_MAX_NODES; i++) {
         int ci = r->members[i];
         r->members[i] = -1;
@@ -177,6 +210,7 @@ static void client_leave_room(nxm_server *s, nxm_srv_client *c, uint8_t host_rea
 }
 
 static void client_free(nxm_server *s, nxm_srv_client *c, uint64_t now_us) {
+    pend_end(s, c, 0);
     client_leave_room(s, c, NXM_CLOSE_DESTROYED_BY_SYSTEM, now_us);
     c->used = false;
     s->stats.clients--;
@@ -290,6 +324,14 @@ static void on_create(nxm_server *s, nxm_srv_client *c, nxm_rd *r, uint64_t now_
     uint16_t req_id = nxm_rd_u16(r);
     const uint8_t *ni = nxm_rd_bytes(r, NXM_NETINFO_SIZE);
     if (!ni) return;
+    uint8_t flags = nxm_rd_left(r) ? nxm_rd_u8(r) : 0;
+    /* a bridged room keeps the real network's addresses, named by node 0 */
+    uint32_t host_ip = (flags & NXM_CREATE_F_BRIDGED) ? nxm_get32(ni + NXM_NI_NODES + NXM_NODE_IP) : 0;
+    if ((flags & NXM_CREATE_F_BRIDGED) && (host_ip == 0 || (host_ip & 0xFFu) == 0 || (host_ip & 0xFFu) == 0xFFu)) {
+        respond(s, c, req_id, NXM_T_CREATE, NXM_E_BAD_REQUEST, 0);
+        return;
+    }
+    pend_end(s, c, 0);
     client_leave_room(s, c, NXM_CLOSE_DESTROYED_BY_USER, now_us);
     int ri = -1;
     for (int i = 0; i < NXM_SRV_MAX_ROOMS; i++)
@@ -301,7 +343,8 @@ static void on_create(nxm_server *s, nxm_srv_client *c, nxm_rd *r, uint64_t now_
     do { room->key = (uint32_t)nxm_rand64(&s->rng); } while (room->key == 0);
     memcpy(room->lobby, c->lobby, NXM_LOBBY_SIZE);
     memcpy(room->netinfo, ni, NXM_NETINFO_SIZE);
-    for (int i = 0; i < NXM_MAX_NODES; i++) room->members[i] = -1;
+    for (int i = 0; i < NXM_MAX_NODES; i++) room->members[i] = room->pending[i] = -1;
+    room->bridged = (flags & NXM_CREATE_F_BRIDGED) != 0;
 
     uint8_t *out = room->netinfo;
     /* the session id is how stations name the room: it must be unique here */
@@ -330,15 +373,15 @@ static void on_create(nxm_server *s, nxm_srv_client *c, nxm_rd *r, uint64_t now_
     uint16_t lcv = nxm_get16(ni + NXM_NI_NODES + NXM_NODE_LCV);
     memset(out + NXM_NI_NODES, 0, NXM_NODE_SIZE * NXM_MAX_NODES);
     room->members[0] = client_index(s, c);
-    room_set_node(room, 0, c, username, lcv);
+    room_set_node(room, 0, c, username, lcv, host_ip);
     room_recount(room);
 
     c->room = ri;
     c->slot = 0;
     c->push_closed = false;
     s->stats.rooms++;
-    slog(s, "room %08x created by %08x lcid %016llx lobby '%s'", room->key, c->id,
-         (unsigned long long)nxm_get64(out + NXM_NI_LCID), room->lobby);
+    slog(s, "room %08x created by %08x lcid %016llx lobby '%s'%s", room->key, c->id,
+         (unsigned long long)nxm_get64(out + NXM_NI_LCID), room->lobby, room->bridged ? " (bridged)" : "");
     respond(s, c, req_id, NXM_T_CREATE, NXM_OK, room->key);
     mark_push(s, c, now_us);
 }
@@ -368,6 +411,15 @@ static void on_join(nxm_server *s, nxm_srv_client *c, nxm_rd *r, uint64_t now_us
     uint16_t lcv = nxm_rd_u16(r);
     const uint8_t *username = nxm_rd_bytes(r, NXM_USERNAME_SIZE);
     if (r->err) return;
+    /* optional: the passphrase the joining game uses (older clients omit it) */
+    uint8_t pass_len = 0;
+    const uint8_t *pass = NULL;
+    if (nxm_rd_left(r)) {
+        pass_len = nxm_rd_u8(r);
+        pass = nxm_rd_bytes(r, pass_len);
+        if (r->err || pass_len > NXM_PASSPHRASE_MAX) return;
+    }
+    pend_end(s, c, 0);
     client_leave_room(s, c, NXM_CLOSE_DESTROYED_BY_USER, now_us);
     nxm_srv_room *room = NULL;
     for (int i = 0; i < NXM_SRV_MAX_ROOMS; i++) {
@@ -385,12 +437,73 @@ static void on_join(nxm_server *s, nxm_srv_client *c, nxm_rd *r, uint64_t now_us
     }
     int slot = -1;
     for (int i = 1; i < room->netinfo[NXM_NI_NODE_COUNT_MAX]; i++)
-        if (room->members[i] < 0) { slot = i; break; }
+        if (room->members[i] < 0 && room->pending[i] < 0) { slot = i; break; }
     if (slot < 0) { respond(s, c, req_id, NXM_T_JOIN, NXM_E_FULL, 0); return; }
+    if (room->bridged) {
+        /* the host must first bring this player onto the real console's
+         * network; hold the slot and ask it */
+        room->pending[slot] = client_index(s, c);
+        c->join_pending = true;
+        c->pend_room = (int)(room - s->rooms);
+        c->pend_slot = slot;
+        c->pend_req_id = req_id;
+        if (++s->ask_seq == 0) s->ask_seq = 1;
+        c->pend_ask = s->ask_seq;
+        c->pend_since_us = now_us;
+        c->pend_lcv = lcv;
+        memcpy(c->pend_name, username, NXM_USERNAME_SIZE);
+        c->pend_name[NXM_USERNAME_SIZE - 1] = 0;
+        c->pend_pass_len = pass_len;
+        if (pass_len) memcpy(c->pend_pass, pass, pass_len);
+        send_join_ask(s, c, now_us);
+        return;
+    }
     room->members[slot] = client_index(s, c);
-    room_set_node(room, slot, c, username, lcv);
+    room_set_node(room, slot, c, username, lcv, 0);
     room_recount(room);
     c->room = (int)(room - s->rooms);
+    c->slot = slot;
+    c->push_closed = false;
+    respond(s, c, req_id, NXM_T_JOIN, NXM_OK, (uint32_t)slot);
+    room_push_all(s, room, now_us);
+}
+
+/* The host of a bridged room admits or turns away a pending joiner. */
+static void on_join_answer(nxm_server *s, nxm_srv_client *host, nxm_rd *r, uint64_t now_us) {
+    uint32_t key = nxm_rd_u32(r);
+    uint32_t ask = nxm_rd_u32(r);
+    uint8_t status = nxm_rd_u8(r);
+    uint32_t ip = nxm_rd_u32(r);
+    if (r->err || host->room < 0 || host->slot != 0) return;
+    nxm_srv_room *room = &s->rooms[host->room];
+    if (!room->bridged || room->key != key) return;
+    nxm_srv_client *c = NULL;
+    for (int i = 0; i < NXM_SRV_MAX_CLIENTS && !c; i++)
+        if (s->clients[i].used && s->clients[i].join_pending && s->clients[i].pend_ask == ask) c = &s->clients[i];
+    if (!c || c->pend_room != host->room) return; /* already settled: a repeat */
+    int slot = c->pend_slot;
+    if (status != NXM_OK) {
+        pend_end(s, c, NXM_E_REJECTED);
+        return;
+    }
+    /* the address must be a host address in the room's subnet, and unused */
+    bool bad = !nxm_ni_in_subnet(room->netinfo, ip) || (ip & 0xFFu) == 0 || (ip & 0xFFu) == 0xFFu;
+    for (int i = 0; i < NXM_MAX_NODES && !bad; i++)
+        if (room->members[i] >= 0 && nxm_get32(nxm_ni_node(room->netinfo, i) + NXM_NODE_IP) == ip) bad = true;
+    if (bad) {
+        slog(s, "room %08x: host gave joiner %08x an unusable address", room->key, c->id);
+        pend_end(s, c, NXM_E_REJECTED);
+        return;
+    }
+    uint16_t req_id = c->pend_req_id;
+    uint8_t name[NXM_USERNAME_SIZE];
+    memcpy(name, c->pend_name, NXM_USERNAME_SIZE);
+    uint16_t lcv = c->pend_lcv;
+    pend_end(s, c, 0);
+    room->members[slot] = client_index(s, c);
+    room_set_node(room, slot, c, name, lcv, ip);
+    room_recount(room);
+    c->room = host->room;
     c->slot = slot;
     c->push_closed = false;
     respond(s, c, req_id, NXM_T_JOIN, NXM_OK, (uint32_t)slot);
@@ -468,6 +581,9 @@ void nxm_server_on_packet(nxm_server *s, nxm_addr from, const uint8_t *data, siz
         case NXM_T_SCAN:
             on_scan(s, c, &r);
             break;
+        case NXM_T_JOIN_ANSWER:
+            on_join_answer(s, c, &r, now_us);
+            break;
         case NXM_T_CREATE:
         case NXM_T_UPDATE:
         case NXM_T_JOIN:
@@ -477,10 +593,13 @@ void nxm_server_on_packet(nxm_server *s, nxm_addr from, const uint8_t *data, siz
             uint16_t req_id = nxm_rd_u16(&peek);
             if (peek.err) break;
             if (c->have_resp && c->resp_req_id == req_id && c->resp_type == type) { send_resp(s, c); break; }
+            /* a retransmitted JOIN while the host decides: still deciding */
+            if (type == NXM_T_JOIN && c->join_pending && c->pend_req_id == req_id) break;
             if (type == NXM_T_CREATE) on_create(s, c, &r, now_us);
             else if (type == NXM_T_UPDATE) on_update(s, c, &r, now_us);
             else if (type == NXM_T_JOIN) on_join(s, c, &r, now_us);
             else {
+                pend_end(s, c, 0);
                 client_leave_room(s, c, NXM_CLOSE_DESTROYED_BY_USER, now_us);
                 c->push_closed = false;
                 c->acked_version = c->push_version;
@@ -506,5 +625,9 @@ void nxm_server_tick(nxm_server *s, uint64_t now_us) {
         }
         if (c->acked_version != c->push_version && now_us - c->last_push_us >= NXM_SRV_PUSH_INTERVAL_US)
             push_state(s, c, now_us);
+        if (c->join_pending) {
+            if (now_us - c->pend_since_us >= NXM_SRV_JOIN_WAIT_US) pend_end(s, c, NXM_E_TIMEOUT);
+            else if (now_us - c->pend_last_ask_us >= NXM_SRV_PUSH_INTERVAL_US) send_join_ask(s, c, now_us);
+        }
     }
 }
