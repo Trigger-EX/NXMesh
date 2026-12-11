@@ -4,6 +4,7 @@
 #include "lan_discovery.hpp"
 #include "nxmesh_config.hpp"
 #include "ipinfo.hpp"
+#include "nxmesh_status.h"
 
 namespace ams::mitm::ldn {
 
@@ -68,6 +69,12 @@ namespace ams::mitm::ldn {
         constinit std::atomic<bool> g_pump_stop = false;
         constinit std::atomic<bool> g_pending_update = false;
         constinit std::atomic<int> g_pending_closed = -1;
+        /* For the overlay's status page (GetNxMeshStatus). */
+        constinit std::atomic<u32> g_sessions = 0;
+        constinit std::atomic<u64> g_session_start_us = 0;
+        constinit std::atomic<u64> g_online_since_us = 0;
+        constinit std::atomic<u16> g_last_offline = 0;
+        constinit std::atomic<u32> g_last_closed = 0;
         alignas(os::ThreadStackAlignment) constinit u8 g_pump_stack[PumpStackSize];
         constinit os::ThreadType g_pump_thread;
 
@@ -81,9 +88,13 @@ namespace ams::mitm::ldn {
                 g_pending_update = true;
             } else if (ev == NXM_EV_ROOM_CLOSED) {
                 g_pending_closed = arg;
+                g_last_closed = static_cast<u32>(arg) + 1;
             } else if (ev == NXM_EV_ONLINE) {
+                g_online_since_us = std::max<u64>(nxm_now_us(), 1);
                 LogFormat("nxmesh: room server online");
             } else if (ev == NXM_EV_OFFLINE) {
+                g_online_since_us = 0;
+                g_last_offline = static_cast<u16>(arg + 1);
                 LogFormat("nxmesh: room server unreachable (%d)", arg);
             }
         }
@@ -276,6 +287,11 @@ namespace ams::mitm::ldn {
         g_pump_stop = false;
         g_pending_update = false;
         g_pending_closed = -1;
+        g_online_since_us = 0;
+        g_last_offline = 0;
+        g_last_closed = 0;
+        g_session_start_us = nxm_now_us();
+        g_sessions.fetch_add(1);
         rc = os::CreateThread(&g_pump_thread, PumpThread, nullptr, g_pump_stack, PumpStackSize, PumpPriority);
         if (R_FAILED(rc)) {
             LogFormat("nxmesh: failed to create the pump thread: %x", rc);
@@ -584,6 +600,59 @@ namespace ams::mitm::ldn {
                                  p.tx_frames, p.rx_frames, p.rx_recovered, p.tx_relayed);
         }
         return std::min(n, size);
+    }
+
+    void FillNxMeshStatus(NxMeshStatus *out) {
+        std::memset(out, 0, sizeof(*out));
+        out->version = NXMESH_STATUS_VERSION;
+        out->mode = NxMeshConfig::InternetEnabled() ? NXMESH_MODE_INTERNET : (NxMeshConfig::ObserveEnabled() ? NXMESH_MODE_OBSERVE : NXMESH_MODE_LAN);
+        out->my_slot = -1;
+
+        const nxm_node_cfg &cfg = NxMeshConfig::Get().node;
+        util::Strlcpy(out->server, cfg.server_host, sizeof(out->server));
+        util::Strlcpy(out->lobby, cfg.lobby, sizeof(out->lobby));
+        out->server_port = cfg.server_port;
+        out->sessions = g_sessions.load();
+        out->last_offline = g_last_offline.load();
+        out->last_closed = g_last_closed.load();
+
+        NodeRef node;
+        if (!node) {
+            return;
+        }
+        nxm_stats st;
+        nxm_node_stats(node.get(), std::addressof(st));
+        const u64 now = nxm_now_us();
+
+        out->active = 1;
+        out->tunnel_port = node.get()->tunnel_port;
+        out->session_secs = static_cast<u32>((now - g_session_start_us.load()) / 1'000'000ul);
+        if (const u64 since = g_online_since_us.load(); since != 0 && st.conn == NXM_CONN_ONLINE) {
+            out->online_secs = static_cast<u32>(std::max<u64>((now - since) / 1'000'000ul, 1));
+        }
+        out->conn = st.conn;
+        out->in_room = st.in_room ? 1 : 0;
+        out->orphaned = st.orphaned ? 1 : 0;
+        out->my_slot = st.in_room ? static_cast<s8>(st.my_slot) : -1;
+        out->server_rtt_us = st.server_rtt_us;
+        out->public_ip = st.public_addr.ip;
+        out->public_port = st.public_addr.port;
+        static_assert(NXMESH_STATUS_MAX_PEERS == NXM_MAX_NODES);
+        for (int i = 0; i < NXM_MAX_NODES; i++) {
+            const auto &p = st.peers[i];
+            auto &o = out->peers[i];
+            if (!st.in_room || !p.present || i == st.my_slot) {
+                continue;
+            }
+            o.present = 1;
+            o.path = p.path;
+            o.lan = (p.path == NXM_PATH_DIRECT && p.cand == NXM_CAND_LAN) ? 1 : 0;
+            o.redundancy = p.redundancy;
+            o.rtt_us = p.rtt_us;
+            o.loss_permille = p.loss_permille;
+            o.residual_permille = p.residual_permille;
+            out->peer_count++;
+        }
     }
 
 }

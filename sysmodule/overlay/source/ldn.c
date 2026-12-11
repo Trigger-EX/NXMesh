@@ -45,3 +45,15 @@ Result ldnMitmGetVersion(LdnMitmConfigService *s, char *version) {
 Result ldnMitmSaveLogToFile(LdnMitmConfigService *s) {
     return serviceDispatch(&s->s, 65000);
 }
+
+Result ldnMitmGetNxMeshStatus(LdnMitmConfigService *s, NxMeshStatus *out) {
+    memset(out, 0, sizeof(*out));
+    Result rc = serviceDispatch(&s->s, NXMESH_STATUS_CMD,
+        .buffer_attrs = { SfBufferAttr_HipcMapAlias | SfBufferAttr_Out },
+        .buffers = { { out, sizeof(*out) } },
+    );
+    if (R_SUCCEEDED(rc) && out->version != NXMESH_STATUS_VERSION) {
+        rc = MAKERESULT(Module_Libnx, LibnxError_IncompatSysVer);
+    }
+    return rc;
+}
