@@ -243,14 +243,25 @@ void nxm_node_poll(nxm_node *n, int timeout_ms) {
     uint64_t poll_start = nxm_now_us();
     int rc = poll(fds, (nfds_t)nfds, timeout_ms);
     bool got_packet = false;
-    /* POLLERR/POLLHUP/POLLNVAL on the tunnel: the network under it went away
-     * (Wi-Fi switched or dropped). poll() then returns at once, every time. */
-    bool tunnel_broken = fds[0].fd < 0 || rc < 0 || (rc > 0 && (fds[0].revents & (POLLERR | POLLHUP | POLLNVAL)));
+    /* POLLHUP/POLLNVAL or a poll() failure: the tunnel socket is dead (the
+     * network under it went away). poll() then returns at once, every time. */
+    bool tunnel_broken = fds[0].fd < 0 || rc < 0 || (rc > 0 && (fds[0].revents & (POLLHUP | POLLNVAL)));
 
     lock(&n->lock);
     uint64_t now = nxm_now_us();
     if (rc > 0) {
         for (int f = 0; f < nfds; f++) {
+            if (fds[f].revents & POLLERR) {
+                /* A pending socket error (an ICMP "port unreachable" after the
+                 * server restarted, or from the game's closed port on a proxy)
+                 * makes poll() return at once until someone reads it. Read it. */
+                int err = 0;
+                socklen_t el = sizeof(err);
+                getsockopt(fds[f].fd, SOL_SOCKET, SO_ERROR, &err, &el);
+                /* anything but a refused datagram on the tunnel means the
+                 * network itself is gone: replace the socket */
+                if (idx[f] < 0 && err != 0 && err != ECONNREFUSED) tunnel_broken = true;
+            }
             if (!(fds[f].revents & POLLIN)) continue;
             /* drain, but bounded so one busy socket cannot starve the timers */
             for (int burst = 0; burst < 32; burst++) {
