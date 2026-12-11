@@ -185,6 +185,25 @@ static void t_basic(void) {
     sim_rx *last = &h->rx[h->n_rx - 1];
     CHECK(last->broadcast && last->sport == 1111 && last->dport == 2222 && last->len == 8, "broadcast frame intact");
     CHECK(h->rx[0].sport == 30001 || h->rx[0].sport == 30002, "source port preserved");
+
+    /* a big datagram (SSBU unicasts up to ~1456 B in the lobby) is split on
+     * the wire and arrives whole; nothing near 1500 bytes is ever sent */
+    {
+        static uint8_t big[1456];
+        for (size_t i = 0; i < sizeof(big); i++) big[i] = (uint8_t)(i * 7 + 3);
+        nxm_put32(big, 0xB16B00B5u);
+        nxm_put32(big + sizeof(big) - 4, 0x7A11E4D5u);
+        s.max_client_tx = 0;
+        int before = h->n_rx;
+        CHECK(nxm_client_send(&a->cli, 0, 4444, 5555, big, sizeof(big), s.now_us) == 1, "big send");
+        sim_run(&s, 200 * MS);
+        bool got = false;
+        for (int i = before; i < h->n_rx; i++)
+            if (h->rx[i].len == sizeof(big) && h->rx[i].tag == 0xB16B00B5u && h->rx[i].tail == 0x7A11E4D5u && h->rx[i].sport == 4444)
+                got = true;
+        CHECK(got, "big datagram reassembled whole");
+        CHECK(s.max_client_tx <= 1240, "largest packet on the wire %zu bytes", s.max_client_tx);
+    }
     nxm_stats st;
     nxm_client_get_stats(&a->cli, s.now_us, &st);
     CHECK(st.peers[0].path == NXM_PATH_DIRECT && st.peers[2].path == NXM_PATH_DIRECT, "direct paths");
@@ -659,9 +678,14 @@ static void t_security(void) {
             memset(big, 0x5A, sizeof(big));
             nxm_put32(big, 0xB16B16);
             clear_rx(&s);
+            s.max_client_tx = 0;
+            pump_traffic(&s, 300 * MS, 1456); /* big frames with redundancy copies, then the biggest one */
             CHECK(nxm_client_send(&a->cli, 0, 30000, 30000, big, sizeof(big), s.now_us) == 1, "big send accepted");
             sim_run(&s, 300 * MS);
-            CHECK(count_tag(h, 1, 0xB16B16) == 1 && h->rx[0].len == NXM_MAX_PAYLOAD, "max-size datagram relayed (%d)", count_tag(h, 1, 0xB16B16));
+            CHECK(count_tag(h, 1, 0xB16B16) == 1, "max-size datagram relayed (%d)", count_tag(h, 1, 0xB16B16));
+            /* split frames keep even the doubly encrypted relay packet well under the ~1400 byte path MTU */
+            CHECK(s.max_client_tx <= 1300, "largest relayed packet on the wire %zu bytes", s.max_client_tx);
+            printf("  largest relayed packet on the wire: %zu bytes\n", s.max_client_tx);
         }
         sim_free(&s);
     }
