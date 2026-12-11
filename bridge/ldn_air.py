@@ -109,7 +109,7 @@ class Air:
         self.keys = ldn.load_keys(args.keys)
         self.network: ldn.NetworkInfo | None = None
         self.radio = trio.Lock()  # a scan and a connect cannot share the adapter
-        self.stations: dict[int, tuple[trio.CancelScope, ldn.STANetwork | None]] = {}
+        self.stations: dict[int, tuple[trio.Event, ldn.STANetwork | None]] = {}
         self.last_net = ""
 
     def report(self, n: ldn.NetworkInfo) -> None:
@@ -137,9 +137,10 @@ class Air:
                 try:
                     found = await ldn.scan(self.keys, ifname="ldnscan", phyname=self.args.phy,
                                            channels=channels, dwell_time=self.args.dwell)
-                except Exception as e:  # a busy or vanished adapter: try again
+                except Exception as e:  # a busy or vanished adapter: not a verdict on the console
                     log(f"scan failed: {e!r}")
-                    found = []
+                    await trio.sleep(self.args.interval)
+                    continue
             found = [n for n in found if n.local_communication_id == self.args.lcid]
             if found:
                 misses = 0
@@ -153,41 +154,58 @@ class Air:
             await trio.sleep(self.args.interval)
 
     async def station(self, ask: int, ifname: str, lcv: int, name: bytes, password: bytes) -> None:
-        with trio.CancelScope() as scope:
-            self.stations[ask] = (scope, None)
-            try:
-                if self.network is None:
-                    emit("FAIL", ask, "no-network")
-                    return
-                param = ldn.ConnectNetworkParam()
-                param.ifname = ifname
-                param.phyname = self.args.phy
-                param.network = self.network
-                param.password = password
-                param.keys = self.keys
-                param.name = name
-                param.app_version = lcv
-                async with contextlib.AsyncExitStack() as stack:
-                    async with self.radio:
-                        try:
-                            sta = await stack.enter_async_context(ldn.connect(param))
-                        except Exception as e:
-                            emit("FAIL", ask, type(e).__name__)
-                            log(f"join {ask} failed: {e!r}")
-                            return
-                    me = sta.participant()
-                    self.stations[ask] = (scope, sta)
-                    with contextlib.suppress(OSError):
-                        with open(f"/proc/sys/net/ipv6/conf/{ifname}/disable_ipv6", "w") as f:
-                            f.write("1")
-                    emit("JOINED", ask, ifname, me.ip_address, me.mac_address)
-                    while True:
+        # LEAVE sets the event; nothing here is ever cancelled from outside,
+        # because a cancelled teardown leaves the station interface behind
+        # (the adapter then refuses to scan: "Device or resource busy").
+        leave = trio.Event()
+        self.stations[ask] = (leave, None)
+        try:
+            if self.network is None:
+                emit("FAIL", ask, "no-network")
+                return
+            param = ldn.ConnectNetworkParam()
+            param.ifname = ifname
+            param.phyname = self.args.phy
+            param.network = self.network
+            param.password = password
+            param.keys = self.keys
+            param.name = name
+            param.app_version = lcv
+            async with contextlib.AsyncExitStack() as stack:
+                async with self.radio:
+                    try:
+                        sta = await stack.enter_async_context(ldn.connect(param))
+                    except Exception as e:
+                        emit("FAIL", ask, type(e).__name__)
+                        log(f"join {ask} failed: {e!r}")
+                        return
+                me = sta.participant()
+                self.stations[ask] = (leave, sta)
+                with contextlib.suppress(OSError):
+                    with open(f"/proc/sys/net/ipv6/conf/{ifname}/disable_ipv6", "w") as f:
+                        f.write("1")
+                emit("JOINED", ask, ifname, me.ip_address, me.mac_address)
+                async with trio.open_nursery() as nursery:
+                    async def on_leave() -> None:
+                        await leave.wait()
+                        nursery.cancel_scope.cancel()
+                    nursery.start_soon(on_leave)
+                    while not leave.is_set():
                         event = await sta.next_event()
                         if isinstance(event, ldn.DisconnectEvent):
                             emit("LOST", ask, event.reason)
-                            return
-            finally:
-                self.stations.pop(ask, None)
+                            nursery.cancel_scope.cancel()
+                            break
+            log(f"station {ifname} left")
+        finally:
+            self.stations.pop(ask, None)
+
+    async def leave_all(self) -> None:
+        for leave, _ in list(self.stations.values()):
+            leave.set()
+        with trio.move_on_after(10):
+            while self.stations:
+                await trio.sleep(0.1)
 
     async def commands(self, nursery: trio.Nursery) -> None:
         stream = trio.lowlevel.FdStream(os.dup(sys.stdin.fileno()))
@@ -218,7 +236,7 @@ class Air:
         elif words[0] == "LEAVE":
             entry = self.stations.get(int(words[1]))
             if entry:
-                entry[0].cancel()
+                entry[0].set()
         else:
             log(f"unknown command {words[0]}")
 
@@ -240,6 +258,7 @@ async def main() -> None:
     async with trio.open_nursery() as nursery:
         nursery.start_soon(air.watch)
         await air.commands(nursery)
+        await air.leave_all()  # tear the stations down before anything is cancelled
         nursery.cancel_scope.cancel()
 
 

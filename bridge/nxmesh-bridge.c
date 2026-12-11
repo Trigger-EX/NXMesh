@@ -396,7 +396,7 @@ static void cb_join_ask(void *user, uint32_t ask, int slot, const char *name, ui
     char namehex[2 * NXM_USERNAME_SIZE + 1], passhex[2 * NXM_PASSPHRASE_MAX + 1];
     put_hex(namehex, (const uint8_t *)name, strlen(name));
     put_hex(passhex, pass, pass_len);
-    logf_("join %s into slot %d: joining the console as %s", name, slot, s->ifname);
+    logf_("join %s into slot %d (passphrase %zu bytes): joining the console as %s", name, slot, pass_len, s->ifname);
     helper_send("JOIN %u %s %u %s %s", ask, s->ifname, lcv, namehex, passhex);
 }
 
