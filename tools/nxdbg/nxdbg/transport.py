@@ -21,7 +21,15 @@ class UsbTransport:
         except ImportError as e:
             raise TransportError("pyusb is not installed: pip install pyusb") from e
         self._usb = usb
-        dev = usb.core.find(idVendor=vid, idProduct=pid)
+        backend = None
+        try:
+            # On Windows, libusb-package ships the libusb DLL that pyusb
+            # cannot find on its own.
+            import libusb_package
+            backend = libusb_package.get_libusb1_backend()
+        except ImportError:
+            pass
+        dev = usb.core.find(idVendor=vid, idProduct=pid, backend=backend)
         if dev is None:
             raise TransportError(
                 "no Switch found on USB (%04x:%04x). Is the console connected by USB-C, "

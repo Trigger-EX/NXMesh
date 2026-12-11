@@ -11,6 +11,10 @@ namespace ams::mitm::ldn {
             static constexpr const char ConfigPath[] = "sdmc:/config/nxmesh/config.ini";
             static void Load();
             static bool InternetEnabled();
+            /* mode = observe: real radio, every call recorded (needs trace = yes to be useful). */
+            static bool ObserveEnabled();
+            /* The bsd:u mitm runs for internet mode, and for observe mode with trace on. */
+            static bool BsdMitmEnabled();
             static const nxm_user_cfg &Get();
     };
 

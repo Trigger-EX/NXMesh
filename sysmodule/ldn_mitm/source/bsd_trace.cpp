@@ -2,6 +2,7 @@
 #include <arpa/inet.h>
 #include "nxmesh_config.hpp"
 #include "wan_discovery.hpp"
+#include "ldn_trace.hpp"
 
 namespace ams::mitm::bsd::trace {
 
@@ -42,6 +43,7 @@ namespace ams::mitm::bsd::trace {
                 case 13: return "bind";
                 case 14: return "connect";
                 case 15: return "getpeername";
+                case 21: return "setsockopt";
                 case 26: return "close";
                 default: return "cmd";
             }
@@ -77,6 +79,15 @@ namespace ams::mitm::bsd::trace {
             if (e.kind == Kind_Translated) {
                 n += util::TSNPrintf(out + n, size - n, " as=");
                 n += FormatAddr(out + n, size - n, e.ip2, e.port2);
+            }
+            if (e.cmd == 21) {
+                n += util::TSNPrintf(out + n, size - n, " level=%d opt=%d val=%d", e.arg, e.opt, e.optval);
+            }
+            if (e.head_len > 0) {
+                n += util::TSNPrintf(out + n, size - n, " head=");
+                for (size_t i = 0; i < e.head_len && n + 3 < size; i++) {
+                    n += util::TSNPrintf(out + n, size - n, "%02x", e.head[i]);
+                }
             }
             if (e.kind == Kind_Translated || e.kind == Kind_Forwarded) {
                 n += util::TSNPrintf(out + n, size - n, " ret=%d errno=%d", e.ret, e.err);
@@ -153,6 +164,7 @@ namespace ams::mitm::bsd::trace {
             bool full_noted = false;
             for (;;) {
                 os::SleepThread(TimeSpan::FromMilliSeconds(250));
+                ldn::trace::Flush();
 
                 size_t used = 0;
                 {

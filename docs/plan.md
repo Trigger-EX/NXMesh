@@ -19,6 +19,11 @@ Atmosphère consoles, with a transport that hides packet loss and avoids relays.
     trace and stats file in the bsd:u mitm (`bsd_trace.*`), and the nxdbg USB
     debug bridge (`sysmodule/nxdbg`, `tools/nxdbg`) with an MCP server, so
     step 7 can be driven by an agent at the console.
+11. [done, unverified on hardware] Observe mode (`mode = observe`): `ldn:u`
+    forwarded to the real service with every call recorded (`ldn_trace.*`),
+    `bsd:u` traced with socket options and payload heads, `ldn:m` monitor in
+    nxdbg, and decoders (`nxdbg ldn`, `ldn_trace`, `ldn_monitor`). Use it to
+    record what SSBU's real local wireless session looks like before step 7.
 
 ## Verification
 

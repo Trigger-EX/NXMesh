@@ -20,6 +20,7 @@
 #include "ldnmitm_service.hpp"
 #include "ldn_icommunication.hpp"
 #include "ldn_client_process_monitor.hpp"
+#include "nxmesh_config.hpp"
 
 namespace ams::mitm::ldn {
 
@@ -33,7 +34,22 @@ namespace ams::mitm::ldn {
     Result LdnMitMService::CreateUserLocalCommunicationService(sf::Out<sf::SharedPointer<ICommunicationInterface>> out) {
         LogFormat("CreateUserLocalCommunicationService: enabled %d", static_cast<u32>(LdnConfig::getEnabled()));
 
+        if (LdnConfig::getEnabled() && NxMeshConfig::ObserveEnabled()) {
+            /* Observe mode: open the console's real service for the game and
+             * sit in front of it, recording every call. */
+            ::Service real;
+            const Result rc = serviceDispatch(m_forward_service.get(), 0,
+                .out_num_objects = 1,
+                .out_objects     = std::addressof(real),
+            );
+            trace::Record("CreateUserLocalCommunicationService", rc, m_client_info.process_id.value, m_client_info.program_id.value);
+            R_TRY(rc);
+            out.SetValue(sf::CreateSharedObjectEmplaced<ICommunicationInterface, ICommunicationService>(m_forward_service, real, m_client_info.process_id.value));
+            return 0;
+        }
+
         if (LdnConfig::getEnabled()) {
+            trace::Record("CreateUserLocalCommunicationService", ResultSuccess(), m_client_info.process_id.value, m_client_info.program_id.value);
             out.SetValue(sf::CreateSharedObjectEmplaced<ICommunicationInterface, ICommunicationService>());
             return 0;
         }
@@ -43,6 +59,13 @@ namespace ams::mitm::ldn {
 
     Result LdnMitMService::CreateClientProcessMonitor(sf::Out<sf::SharedPointer<IClientProcessMonitorInterface>> out) {
         LogFormat("CreateClientProcessMonitor called");
+
+        if (NxMeshConfig::ObserveEnabled()) {
+            /* The real service may rely on knowing its client. */
+            trace::Record("CreateClientProcessMonitor", ResultSuccess(), 1);
+            return sm::mitm::ResultShouldForwardToSession();
+        }
+        trace::Record("CreateClientProcessMonitor", ResultSuccess());
 
         // Always create the monitor, regardless of ldn_mitm being enabled
         // This is required for firmware 18.0.0+ compatibility (Pokemon Legends Z-A)

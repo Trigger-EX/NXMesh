@@ -64,11 +64,12 @@ namespace ams::mitm::bsd {
         }
 
         /* Trace a call we hand back to the real service untouched. */
-        void TracePass(u16 cmd, s32 fd, s32 flags, size_t size, const void *addr, size_t addr_size) {
+        void TracePass(u16 cmd, s32 fd, s32 flags, size_t size, const void *addr, size_t addr_size, const void *data = nullptr) {
             if (!trace::Enabled()) {
                 return;
             }
             trace::Event ev = { .cmd = cmd, .kind = trace::Kind_Passthrough, .fd = fd, .arg = flags, .size = static_cast<u32>(size) };
+            trace::SetHead(ev, data, size);
             struct sockaddr_in sa;
             if (ReadAddress(std::addressof(sa), addr, addr_size)) {
                 trace::SetAddr(ev, sa);
@@ -76,9 +77,11 @@ namespace ams::mitm::bsd {
             trace::Record(ev);
         }
 
-        void TraceObserved(u16 cmd, s32 fd, s32 flags, size_t size) {
+        void TraceObserved(u16 cmd, s32 fd, s32 flags, size_t size, const void *data = nullptr) {
             if (trace::Enabled()) {
-                trace::Record({ .cmd = cmd, .kind = trace::Kind_Observed, .fd = fd, .arg = flags, .size = static_cast<u32>(size) });
+                trace::Event ev = { .cmd = cmd, .kind = trace::Kind_Observed, .fd = fd, .arg = flags, .size = static_cast<u32>(size) };
+                trace::SetHead(ev, data, size);
+                trace::Record(ev);
             }
         }
 
@@ -144,12 +147,12 @@ namespace ams::mitm::bsd {
     Result BsdMitmService::SendTo(sf::Out<s32> out_ret, sf::Out<s32> out_errno, s32 fd, s32 flags, const sf::InAutoSelectBuffer &data, const sf::InAutoSelectBuffer &addr) {
         struct sockaddr_in sa;
         if (!ReadAddress(std::addressof(sa), addr.GetPointer(), addr.GetSize())) {
-            TracePass(11, fd, flags, data.GetSize(), nullptr, 0);
+            TracePass(11, fd, flags, data.GetSize(), nullptr, 0, data.GetPointer());
             R_THROW(sm::mitm::ResultShouldForwardToSession());
         }
         const struct sockaddr_in orig = sa;
         if (!TranslateOutbound(std::addressof(sa))) {
-            TracePass(11, fd, flags, data.GetSize(), std::addressof(orig), sizeof(orig));
+            TracePass(11, fd, flags, data.GetSize(), std::addressof(orig), sizeof(orig), data.GetPointer());
             R_THROW(sm::mitm::ResultShouldForwardToSession());
         }
 
@@ -171,6 +174,7 @@ namespace ams::mitm::bsd {
         ));
         if (trace::Enabled()) {
             trace::Event ev = { .cmd = 11, .kind = trace::Kind_Translated, .fd = fd, .arg = flags, .size = static_cast<u32>(data.GetSize()), .ret = out.ret, .err = out.bsd_errno };
+            trace::SetHead(ev, data.GetPointer(), data.GetSize());
             trace::SetAddr(ev, orig);
             trace::SetAddr2(ev, sa);
             trace::Record(ev);
@@ -181,8 +185,12 @@ namespace ams::mitm::bsd {
     }
 
     Result BsdMitmService::RecvFrom(sf::Out<s32> out_ret, sf::Out<s32> out_errno, sf::Out<u32> out_addrlen, s32 fd, s32 flags, const sf::OutAutoSelectBuffer &data, const sf::OutAutoSelectBuffer &addr) {
-        /* Nothing to translate unless the caller wants the source address. */
-        if (!(ldn::NodeRef() && addr.GetPointer() != nullptr && addr.GetSize() >= sizeof(struct sockaddr_in))) {
+        /* Nothing to translate unless the caller wants the source address. In
+         * observe mode we still forward it ourselves when tracing, to record
+         * who the real packets come from and how long they are. */
+        const bool wants_addr = addr.GetPointer() != nullptr && addr.GetSize() >= sizeof(struct sockaddr_in);
+        const bool observing = trace::Enabled() && ldn::NxMeshConfig::ObserveEnabled();
+        if (!((ldn::NodeRef() || observing) && wants_addr)) {
             TracePass(9, fd, flags, data.GetSize(), nullptr, 0);
             R_THROW(sm::mitm::ResultShouldForwardToSession());
         }
@@ -211,6 +219,9 @@ namespace ams::mitm::bsd {
             ReadAddress(std::addressof(after), addr.GetPointer(), addr.GetSize());
             const bool changed = traced && (after.sin_addr.s_addr != before.sin_addr.s_addr || after.sin_port != before.sin_port);
             trace::Event ev = { .cmd = 9, .kind = changed ? trace::Kind_Translated : trace::Kind_Forwarded, .fd = fd, .arg = flags, .size = static_cast<u32>(data.GetSize()), .ret = out.ret, .err = out.bsd_errno };
+            if (out.ret > 0) {
+                trace::SetHead(ev, data.GetPointer(), static_cast<size_t>(out.ret));
+            }
             /* For a receive, "addr" is what the game is shown and "as" the real source. */
             trace::SetAddr(ev, after);
             trace::SetAddr2(ev, before);
@@ -303,6 +314,18 @@ namespace ams::mitm::bsd {
         R_RETURN(this->TraceSocket(3, out_ret, out_errno, domain, type, protocol));
     }
 
+    Result BsdMitmService::SetSockOpt(sf::Out<s32> out_ret, sf::Out<s32> out_errno, s32 fd, s32 level, s32 optname, const sf::InAutoSelectBuffer &optval) {
+        AMS_UNUSED(out_ret, out_errno);
+        if (trace::Enabled()) {
+            trace::Event ev = { .cmd = 21, .kind = trace::Kind_Observed, .fd = fd, .arg = level, .size = static_cast<u32>(optval.GetSize()), .opt = optname };
+            if (optval.GetPointer() != nullptr && optval.GetSize() >= sizeof(s32)) {
+                std::memcpy(std::addressof(ev.optval), optval.GetPointer(), sizeof(s32));
+            }
+            trace::Record(ev);
+        }
+        R_THROW(sm::mitm::ResultShouldForwardToSession());
+    }
+
     Result BsdMitmService::Recv(sf::Out<s32> out_ret, sf::Out<s32> out_errno, s32 fd, s32 flags, const sf::OutAutoSelectBuffer &data) {
         AMS_UNUSED(out_ret, out_errno);
         TraceObserved(8, fd, flags, data.GetSize());
@@ -311,7 +334,7 @@ namespace ams::mitm::bsd {
 
     Result BsdMitmService::Send(sf::Out<s32> out_ret, sf::Out<s32> out_errno, s32 fd, s32 flags, const sf::InAutoSelectBuffer &data) {
         AMS_UNUSED(out_ret, out_errno);
-        TraceObserved(10, fd, flags, data.GetSize());
+        TraceObserved(10, fd, flags, data.GetSize(), data.GetPointer());
         R_THROW(sm::mitm::ResultShouldForwardToSession());
     }
 

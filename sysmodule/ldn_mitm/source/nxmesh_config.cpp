@@ -35,6 +35,14 @@ namespace ams::mitm::ldn {
         return g_loaded && g_cfg.internet;
     }
 
+    bool NxMeshConfig::ObserveEnabled() {
+        return g_loaded && g_cfg.observe;
+    }
+
+    bool NxMeshConfig::BsdMitmEnabled() {
+        return InternetEnabled() || (ObserveEnabled() && g_cfg.trace);
+    }
+
     const nxm_user_cfg &NxMeshConfig::Get() {
         return g_cfg;
     }
