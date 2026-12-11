@@ -33,6 +33,7 @@ import glob
 import os
 import secrets
 import signal
+import subprocess
 import sys
 
 import trio
@@ -70,6 +71,16 @@ def find_phy() -> str:
         if "rtw_8812au" in os.path.realpath(os.path.join(path, "device", "driver")):
             return os.path.basename(path)
     raise SystemExit("no RTL8812AU found; did you run ldn-mode.sh?")
+
+
+def clear_interfaces(phy: str) -> None:
+    """Remove interfaces left on the adapter (a crashed run, NetworkManager):
+    with any interface up, the adapter refuses to scan (EBUSY)."""
+    for path in glob.glob(f"/sys/class/ieee80211/{phy}/device/net/*"):
+        name = os.path.basename(path)
+        result = subprocess.run(["iw", "dev", name, "del"], capture_output=True, text=True)
+        log(f"removed leftover interface {name}" if result.returncode == 0
+            else f"could not remove {name}: {result.stderr.strip()}")
 
 
 def emit(*parts: object) -> None:
@@ -253,6 +264,7 @@ async def main() -> None:
     if args.phy == "auto":
         args.phy = find_phy()
 
+    clear_interfaces(args.phy)
     air = Air(args)
     log(f"helper up on {args.phy}, looking for {args.lcid:#x}")
     async with trio.open_nursery() as nursery:
