@@ -98,6 +98,15 @@ session in their scan and join it the usual way.
 
 ## 4. Make it plug-and-play
 
+**Ready-made image.** `sudo bridge/image/build-image.sh --server <PUBLIC server>:11453
+--lobby <lobby>` (on an Ubuntu 24.04 x86-64 machine) produces a Raspberry Pi OS
+Lite (32-bit) image with everything below already in it, for any Pi from the
+Zero to the 5. Flash it with Raspberry Pi Imager (its OS customisation sets your
+user, SSH and Wi-Fi as usual), then put `prod.keys` in the `nxmesh` folder of
+the card's boot partition. At first boot the Pi moves the keys to
+`/etc/nxmesh/prod.keys` (root only) and deletes them from the boot partition.
+Settings stay editable from any PC in `nxmesh/bridge.conf` on that partition.
+
 **Fresh Pi, one command.** Flash Raspberry Pi OS Lite (32-bit for a Pi Zero),
 based on trixie, with Raspberry Pi Imager; turn on SSH in its settings. Boot it
 on Ethernet with the adapter plugged in, copy `prod.keys` over, then:

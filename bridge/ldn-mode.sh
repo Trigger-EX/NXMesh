@@ -21,11 +21,24 @@ for n in /sys/class/ieee80211/"$phy"/device/net/*; do
     [ -e "$n" ] && iw dev "$(basename "$n")" del
 done
 
-for t in iptables ip6tables; do
-    command -v $t >/dev/null || continue
-    $t -C INPUT -i ldn+ -j DROP 2>/dev/null || $t -I INPUT -i ldn+ -j DROP
-    $t -C OUTPUT -o ldn+ -j DROP 2>/dev/null || $t -I OUTPUT -o ldn+ -j DROP
-done
+if command -v iptables >/dev/null; then
+    for t in iptables ip6tables; do
+        command -v $t >/dev/null || continue
+        $t -C INPUT -i ldn+ -j DROP 2>/dev/null || $t -I INPUT -i ldn+ -j DROP
+        $t -C OUTPUT -o ldn+ -j DROP 2>/dev/null || $t -I OUTPUT -o ldn+ -j DROP
+    done
+elif command -v nft >/dev/null; then
+    # newer Raspberry Pi OS ships nftables only
+    nft delete table inet nxmesh_ldn 2>/dev/null || true
+    nft -f - <<'NFT'
+table inet nxmesh_ldn {
+    chain input { type filter hook input priority -10; iifname "ldn*" drop; }
+    chain output { type filter hook output priority -10; oifname "ldn*" drop; }
+}
+NFT
+else
+    echo "warning: neither iptables nor nft found: the ldn* interfaces are not firewalled" >&2
+fi
 
 grep -qs '^denyinterfaces.*ldn\*' /etc/dhcpcd.conf ||
     grep -qs 'unmanaged-devices=.*ldn\*' /etc/NetworkManager/conf.d/*.conf ||
