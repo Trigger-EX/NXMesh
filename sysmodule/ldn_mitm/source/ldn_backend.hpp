@@ -32,7 +32,7 @@ namespace ams::mitm::ldn {
             virtual Result setAdvertiseData(const u8 *data, uint16_t size) = 0;
             virtual Result createNetwork(const SecurityConfig *securityConfig, const UserConfig *userConfig, const NetworkConfig *networkConfig) = 0;
             virtual Result destroyNetwork() = 0;
-            virtual Result connect(const NetworkInfo *networkInfo, UserConfig *userConfig, u16 localCommunicationVersion) = 0;
+            virtual Result connect(const NetworkInfo *networkInfo, UserConfig *userConfig, u16 localCommunicationVersion, const SecurityConfig *securityConfig) = 0;
             virtual Result disconnect() = 0;
             virtual Result getNetworkInfo(NetworkInfo *pOutNetwork) = 0;
             virtual Result getNetworkInfo(NetworkInfo *pOutNetwork, NodeLatestUpdate *pOutUpdates, int bufferCount) = 0;

@@ -86,6 +86,30 @@ static inline const uint8_t *nxm_ni_cnode(const uint8_t *ni, int slot) {
     return ni + NXM_NI_NODES + slot * NXM_NODE_SIZE;
 }
 
+/* A room's addresses, read from its NetworkInfo. Ordinary rooms use the
+ * virtual LAN above. A bridged room uses the addresses of the real console's
+ * local network (169.254.x.0/24), so every player, real or bridged, sees the
+ * same address for the same node. Node 0's address names the subnet. */
+static inline uint32_t nxm_ni_subnet(const uint8_t *ni) {
+    uint32_t ip0 = nxm_get32(ni + NXM_NI_NODES + NXM_NODE_IP);
+    return ip0 ? (ip0 & NXM_VNET_MASK) : NXM_VNET_BASE;
+}
+static inline uint32_t nxm_ni_broadcast(const uint8_t *ni) { return nxm_ni_subnet(ni) | 0xFFu; }
+static inline bool nxm_ni_in_subnet(const uint8_t *ni, uint32_t ip) {
+    return (ip & NXM_VNET_MASK) == nxm_ni_subnet(ni);
+}
+static inline uint32_t nxm_ni_slot_ip(const uint8_t *ni, int slot) {
+    uint32_t ip = (slot >= 0 && slot < NXM_MAX_NODES) ? nxm_get32(ni + NXM_NI_NODES + slot * NXM_NODE_SIZE + NXM_NODE_IP) : 0;
+    return ip ? ip : nxm_slot_ip(slot);
+}
+/* Slot of a unicast address in this room, or -1. */
+static inline int nxm_ni_ip_slot(const uint8_t *ni, uint32_t ip) {
+    if (!ip) return -1;
+    for (int i = 0; i < NXM_MAX_NODES; i++)
+        if (nxm_get32(ni + NXM_NI_NODES + i * NXM_NODE_SIZE + NXM_NODE_IP) == ip) return i;
+    return nxm_ni_subnet(ni) == NXM_VNET_BASE ? nxm_ip_slot(ip) : -1;
+}
+
 /* Fake locally-administered MAC derived from a client id. */
 static inline void nxm_fake_mac(uint8_t mac[6], uint32_t client_id) {
     mac[0] = 0x02; mac[1] = 0x00;

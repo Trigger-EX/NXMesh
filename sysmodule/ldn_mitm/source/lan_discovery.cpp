@@ -667,7 +667,7 @@ namespace ams::mitm::ldn {
         return 0;
     }
 
-    Result LANDiscovery::connect(const NetworkInfo *networkInfo, UserConfig *userConfig, u16 localCommunicationVersion) {
+    Result LANDiscovery::connect(const NetworkInfo *networkInfo, UserConfig *userConfig, u16 localCommunicationVersion, const SecurityConfig * /* LAN mode needs no passphrase */) {
         if (networkInfo->ldn.nodeCount == 0) {
             return MAKERESULT(ModuleID, 30);
         }
