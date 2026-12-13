@@ -578,7 +578,7 @@ static void t_fuzz(void) {
 
 /* ---- security: what an attacker on the wire, a rogue server operator's
  * passive view, or a malicious room member can and cannot do ---- */
-static const char MARK[16] = "SECRET-GAME-DATA";
+static const char MARK[] = "SECRET-GAME-DATA"; /* 16 bytes used, plus the NUL */
 
 static struct { nxm_addr from, to; uint16_t len; uint8_t d[NXM_MAX_PACKET + 64]; } g_tapbuf[512];
 static int g_ntap;
