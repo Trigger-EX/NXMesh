@@ -1,7 +1,8 @@
 [Unit]
 Description=nxmesh: take bridge settings and keys from the boot partition
 Before=nxmesh-bridge.service
-After=local-fs.target
+After=local-fs.target NetworkManager.service
+Wants=NetworkManager.service
 
 [Service]
 Type=oneshot

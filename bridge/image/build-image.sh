@@ -138,7 +138,7 @@ echo "== bridge (static, ARMv6)"
 install -d "$ROOT/opt/nxmesh-bridge" "$ROOT/etc/nxmesh"
 install -m 755 "$WORK/nxmesh-bridge" "$REPO/bridge/ldn-mode.sh" "$REPO/bridge/normal-mode.sh" \
     "$REPO/bridge/image/nxmesh-import.sh" "$ROOT/opt/nxmesh-bridge/"
-install -m 644 "$REPO/bridge/ldn_air.py" "$ROOT/opt/nxmesh-bridge/"
+install -m 644 "$REPO/bridge/ldn_air.py" "$REPO/bridge/image/nxmesh-wifi.py" "$ROOT/opt/nxmesh-bridge/"
 
 echo "== ldn library"
 # all pure Python; the AES it needs comes from the image's own pycryptodomex
@@ -196,6 +196,12 @@ cat > "$BOOTDIR/nxmesh/README.txt" <<'TXT'
 Put prod.keys (from your own Switch, dumped with Lockpick_RCM) in this folder
 before the first boot. The Pi moves it somewhere only it can read and deletes
 it from here. Settings are in bridge.conf.
+
+Wi-Fi: the Pi uses what you set in Raspberry Pi Imager. To change it later,
+create wifi.txt in this folder with these lines, then reboot the Pi:
+  SSID=network name
+  PASSWORD=network password
+  COUNTRY=US
 TXT
 sed -i 's/$/\r/' "$BOOTDIR/nxmesh/"*
 tr -d '\r' < "$BOOTDIR/nxmesh/bridge.conf" > "$ROOT/etc/nxmesh/bridge.conf"
