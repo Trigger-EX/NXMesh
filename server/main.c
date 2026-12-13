@@ -149,7 +149,7 @@ int main(int argc, char **argv) {
     while (!g_stop) {
         /* Idle: nobody registered, nothing to time out or retransmit. Wait
          * for the next datagram with no timeout. */
-        bool idle = srv->stats.clients == 0;
+        bool idle = nxm_server_idle(srv);
         if (idle && !asleep) {
             log_line(NULL, "idle: no clients, sleeping until a packet arrives");
             asleep = true;
