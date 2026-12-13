@@ -9,6 +9,7 @@
 #define NXM_SERVER_H
 
 #include "ldn.h"
+#include "admin.h"
 #include "noise.h"
 
 #ifdef __cplusplus
@@ -18,10 +19,16 @@ extern "C" {
 #define NXM_SRV_MAX_CLIENTS 1024
 #define NXM_SRV_MAX_ROOMS 256
 #define NXM_SRV_MAX_SCAN 24
-#define NXM_SRV_MAX_PER_IP 16
+/* every console holds two sessions while a game is open (game + admin link),
+ * and a LAN party sits behind one address */
+#define NXM_SRV_MAX_PER_IP 32
 
 #define NXM_SRV_CLIENT_TIMEOUT_US (10 * 1000000ull)
 #define NXM_SRV_PUSH_INTERVAL_US (300 * 1000ull)
+/* main loop tick while a game session needs it, and while only admin links
+ * (one hello per 25 s each) are connected */
+#define NXM_SRV_TICK_US (20 * 1000ull)
+#define NXM_SRV_SLOW_TICK_US (1000 * 1000ull)
 
 typedef void (*nxm_srv_send_fn)(void *user, nxm_addr to, const uint8_t *data, size_t len);
 typedef void (*nxm_srv_log_fn)(void *user, const char *msg);
@@ -72,6 +79,7 @@ typedef struct {
 typedef struct {
     uint64_t packets_in, packets_bad, relayed_packets, relayed_bytes;
     uint32_t clients, rooms;
+    uint32_t adm_clients; /* of clients: admin links (consoles at the HOME menu or in any game) */
 } nxm_srv_stats;
 
 typedef struct {
@@ -108,8 +116,15 @@ void nxm_server_init(nxm_server *s, const nxm_srv_cfg *cfg);
 /* The server's public key, which every client needs in its config. */
 const uint8_t *nxm_server_pubkey(const nxm_server *s);
 void nxm_server_on_packet(nxm_server *s, nxm_addr from, const uint8_t *data, size_t len, uint64_t now_us);
-/* Call at least every ~50 ms. */
+/* Call at least every ~50 ms while nxm_server_poll_hint_us() asks for it. */
 void nxm_server_tick(nxm_server *s, uint64_t now_us);
+/* How often the embedder needs to call nxm_server_tick right now:
+ *   0                     nobody is connected, no timers: sleep until a packet
+ *   NXM_SRV_SLOW_TICK_US  only admin links: their timeouts are 90 s, and
+ *                         WireGuard's timers are seconds
+ *   NXM_SRV_TICK_US       a game session (or a handshake that may become one)
+ * A packet always wakes the embedder at once, whatever this says. */
+uint64_t nxm_server_poll_hint_us(const nxm_server *s);
 
 /* Send a remote admin request (op + arguments, see nxm/admin.h) to a console
  * that has its admin link up. The caller retransmits until the answer comes

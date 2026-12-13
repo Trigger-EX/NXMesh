@@ -61,9 +61,14 @@ test-nxdbg:
 test-admin: all
 	python3 tests/admin_test.py
 
-test: test-sim test-e2e test-nxdbg test-admin
+# the console's always-on link: info-only without remote_admin, idle server,
+# pause/resume, server restart
+test-link: all
+	python3 tests/link_test.py
+
+test: test-sim test-e2e test-nxdbg test-admin test-link
 
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all test test-sim test-e2e test-nxdbg test-admin test-wg-interop clean
+.PHONY: all test test-sim test-e2e test-nxdbg test-admin test-link test-wg-interop clean

@@ -65,7 +65,9 @@ namespace ams {
 
             .sb_efficiency = 4,
 
-            .num_bsd_sessions = 3,
+            /* the game pump, the server link (always in poll()) and the
+             * trace writer can each be inside a call at the same time */
+            .num_bsd_sessions = 4,
             .bsd_service_type = BsdServiceType_User,
         };
 

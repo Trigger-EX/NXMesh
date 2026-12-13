@@ -338,6 +338,10 @@ void nxm_admin_init(nxm_admin *a, const nxm_adm_cfg *cfg, const nxm_adm_cbs *cb)
     a->cfg.name[NXM_ADM_NAME_SIZE - 1] = 0;
     a->cfg.version[NXM_ADM_VER_SIZE - 1] = 0;
     a->cb = *cb;
+    if (!a->cfg.keepalive_us) a->cfg.keepalive_us = NXM_ADM_HELLO_INTERVAL_US;
+    if (!a->cfg.retry_max_us) a->cfg.retry_max_us = NXM_ADM_RETRY_MAX_US;
+    if (!a->cfg.silent_us) a->cfg.silent_us = NXM_ADM_SILENT_US;
+    a->retry_us = NXM_ADM_RETRY_MIN_US;
     /* a fresh key every boot, like the game session */
     uint8_t priv[32];
     a->cb.random(a->cb.user, priv, 32);
@@ -354,6 +358,7 @@ static void send_plain(nxm_admin *a, const uint8_t *buf, size_t len, uint64_t no
 
 static uint8_t hello_flags(nxm_admin *a) {
     uint8_t f = a->flags;
+    if (!a->cfg.allow_ops) f |= NXM_ADM_F_OPS_OFF;
     if (a->cb.in_game && a->cb.in_game(a->cb.user)) f |= NXM_ADM_F_IN_GAME;
     return f;
 }
@@ -371,13 +376,54 @@ static void send_hello(nxm_admin *a, uint64_t now_us) {
     if (!w.err) send_plain(a, a->txbuf, w.pos, now_us);
 }
 
+static uint64_t hello_interval(const nxm_admin *a) { return a->online ? a->cfg.keepalive_us : a->retry_us; }
+
 void nxm_admin_start(nxm_admin *a, nxm_addr server, uint64_t now_us) {
+    if (a->started && !nxm_addr_eq(a->cfg.server, server)) {
+        /* the name now points somewhere else: whatever session we had was
+         * with the old address */
+        a->online = false;
+        nxm_ns_peer_reset(&a->ns, 0);
+    }
     a->cfg.server = server;
     if (!a->started) {
         a->started = true;
         a->start_us = now_us;
     }
+    if (a->paused) alog(a, "network is back, reconnecting");
+    a->paused = false;
+    a->retry_us = NXM_ADM_RETRY_MIN_US;
     send_hello(a, now_us);
+}
+
+void nxm_admin_pause(nxm_admin *a, uint64_t now_us) {
+    (void)now_us;
+    if (a->paused) return;
+    a->paused = true;
+    if (a->online) alog(a, "link paused: no network");
+    a->online = false;
+    /* drops the session and anything queued for it; a new handshake follows
+     * nxm_admin_start */
+    nxm_ns_peer_reset(&a->ns, 0);
+}
+
+uint64_t nxm_admin_next_us(const nxm_admin *a, uint64_t now_us, uint64_t max_us) {
+    uint64_t next = max_us;
+#define AT(t)                                             \
+    do {                                                  \
+        uint64_t d_ = (t) > now_us ? (t) - now_us : 0;    \
+        if (d_ < next) next = d_;                         \
+    } while (0)
+    if (a->reboot_at_us) AT(a->reboot_at_us);
+    if (a->started && !a->paused) {
+        AT(a->last_hello_us + hello_interval(a));
+        if (a->online) AT(a->last_welcome_us + a->cfg.silent_us + 1);
+        /* the session's own timers (handshake retry every 5 s, keepalive
+         * after 10 s, rekey after 120 s) are fine at 1 s resolution */
+        if (next > 1000000ull) next = 1000000ull;
+    }
+#undef AT
+    return next;
 }
 
 static void confirm_update(nxm_admin *a) {
@@ -390,6 +436,7 @@ static void confirm_update(nxm_admin *a) {
     j.boots = 0;
     if (journal_write(&a->cb.fs, &j) == NXM_ADM_OK) alog(a, "update: this version reached the server, keeping it");
     refresh_flags(a);
+    a->last_hello_us = 0; /* tell the server at once, not at the next keepalive */
 }
 
 /* ---- requests ---- */
@@ -412,9 +459,11 @@ static int op_info(nxm_admin *a, nxm_wr *w, uint64_t now_us) {
     journal_read(&a->cb.fs, &j);
     char text[NXM_ADM_MAX_PAYLOAD];
     int o = snprintf(text, sizeof(text),
-                     "name: %s\nversion: %s\nuptime: %llu s\nin game: %s\nupdate: %s%s\n", a->cfg.name, a->cfg.version,
-                     (unsigned long long)((now_us - a->start_us) / 1000000ull), (hello_flags(a) & NXM_ADM_F_IN_GAME) ? "yes" : "no",
-                     j_names[j.state], (a->flags & NXM_ADM_F_REBOOT_NEEDED) ? " (restart needed to apply)" : "");
+                     "name: %s\nversion: %s\nuptime: %llu s\nin game: %s\nremote admin: %s\nlink up: %llu time%s\nupdate: %s%s\n",
+                     a->cfg.name, a->cfg.version, (unsigned long long)((now_us - a->start_us) / 1000000ull),
+                     (hello_flags(a) & NXM_ADM_F_IN_GAME) ? "yes" : "no",
+                     a->cfg.allow_ops ? "on" : "off (set remote_admin = yes in config.ini to allow files and updates)",
+                     (unsigned long long)a->online_count, a->online_count == 1 ? "" : "s", j_names[j.state], (a->flags & NXM_ADM_F_REBOOT_NEEDED) ? " (restart needed to apply)" : "");
     for (int i = 0; i < j.n && o > 0 && (size_t)o < sizeof(text); i++)
         o += snprintf(text + o, sizeof(text) - (size_t)o, "  %s%s\n", j.files[i].path, j.files[i].had_old ? "" : " (new)");
     if (o < 0) return NXM_ADM_E_IO;
@@ -678,6 +727,12 @@ static void on_request(nxm_admin *a, nxm_rd *r, uint64_t now_us) {
     uint8_t op = nxm_rd_u8(r);
     if (r->err) return;
     a->requests++;
+    /* the link is on for every console in internet mode, but only an owner
+     * who asked for remote admin lets the operator touch the card */
+    if (!a->cfg.allow_ops && op != NXM_ADM_OP_INFO) {
+        send_resp(a, req_id, NXM_ADM_E_DENIED, NULL, 0, now_us);
+        return;
+    }
     if (op_cached(op)) {
         for (int i = 0; i < NXM_ADM_CACHE; i++) {
             const nxm_adm_cached *k = &a->cache[i];
@@ -740,8 +795,9 @@ void nxm_admin_on_packet(nxm_admin *a, nxm_addr from, const uint8_t *data, size_
         if (!a->online) {
             a->online = true;
             a->online_count++;
-            alog(a, "admin link to the server is up");
+            alog(a, "link to the server is up%s", a->cfg.allow_ops ? "" : " (remote admin off: info only)");
         }
+        a->retry_us = NXM_ADM_RETRY_MIN_US;
         confirm_update(a);
     } else if (type == NXM_T_ADM_REQ) {
         on_request(a, &r, now_us);
@@ -749,23 +805,33 @@ void nxm_admin_on_packet(nxm_admin *a, nxm_addr from, const uint8_t *data, size_
 }
 
 void nxm_admin_tick(nxm_admin *a, uint64_t now_us) {
-    nxm_ns_tick(&a->ns, now_us);
+    if (!a->paused) nxm_ns_tick(&a->ns, now_us);
     if (a->reboot_at_us && now_us >= a->reboot_at_us) {
         a->reboot_at_us = 0;
         alog(a, "restarting the console");
         a->cb.reboot(a->cb.user);
     }
-    if (!a->started) return;
-    if (a->online && now_us - a->last_welcome_us > NXM_ADM_SILENT_US) {
-        /* the server restarted or the network went away: new session */
-        a->online = false;
-        alog(a, "admin link lost, reconnecting");
-        nxm_ns_peer_reset(&a->ns, 0);
+    if (a->started && !a->paused) {
+        if (a->online && now_us - a->last_welcome_us > a->cfg.silent_us) {
+            /* the server restarted or the network went away: new session */
+            a->online = false;
+            a->retry_us = NXM_ADM_RETRY_MIN_US;
+            alog(a, "link to the server lost, reconnecting");
+            nxm_ns_peer_reset(&a->ns, 0);
+        }
+        if (now_us - a->last_hello_us >= hello_interval(a)) {
+            bool was_online = a->online;
+            send_hello(a, now_us);
+            /* unanswered: wait longer each time, up to a minute */
+            if (!was_online) {
+                a->retry_us *= 2;
+                if (a->retry_us > a->cfg.retry_max_us) a->retry_us = a->cfg.retry_max_us;
+            }
+        }
     }
-    if (now_us - a->last_hello_us >= NXM_ADM_HELLO_INTERVAL_US) send_hello(a, now_us);
     /* a new version that cannot reach the server would leave nobody able to
      * fix it remotely: go back to the one that could */
-    if ((a->flags & NXM_ADM_F_PENDING) && !a->confirmed_this_boot && a->cb.reboot && !a->reboot_at_us &&
+    if (a->started && (a->flags & NXM_ADM_F_PENDING) && !a->confirmed_this_boot && a->cb.reboot && !a->reboot_at_us &&
         now_us - a->start_us > CONFIRM_TIMEOUT_US && !(hello_flags(a) & NXM_ADM_F_IN_GAME)) {
         journal j;
         journal_read(&a->cb.fs, &j);

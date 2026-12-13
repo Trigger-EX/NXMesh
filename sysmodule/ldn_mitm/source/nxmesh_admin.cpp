@@ -19,8 +19,9 @@ namespace ams::mitm::ldn::admin {
     namespace {
 
         constexpr size_t ThreadStackSize = 0x10000;
-        /* Below everything else of ours and the game's: it only moves files. */
-        constexpr s32 ThreadPriority = 15;
+        /* The lowest of our threads (HOS priority 48, under the main thread's
+         * 42 and the game pump's 32): it only moves files and keepalives. */
+        constexpr s32 ThreadPriority = 20;
 
         constinit nxm_admin g_admin = {};
         alignas(os::ThreadStackAlignment) constinit u8 g_stack[ThreadStackSize];
@@ -254,6 +255,13 @@ namespace ams::mitm::ldn::admin {
             return fd;
         }
 
+        void CloseSocket() {
+            if (g_fd >= 0) {
+                ::close(g_fd);
+                g_fd = -1;
+            }
+        }
+
         bool Resolve(const nxm_node_cfg &cfg, nxm_addr *out) {
             struct in_addr ia;
             u32 ip = 0;
@@ -275,65 +283,194 @@ namespace ams::mitm::ldn::admin {
             return ip != 0;
         }
 
+        /* Is the console on a network with an address? Asked of nifm without
+         * submitting a request: a request would make nifm bring up or hold a
+         * connection for us, and the only request this sysmodule ever holds is
+         * the game's local-network one while LDN is open (WanDiscovery). */
+        bool NetworkUp(u32 *ip) {
+            NifmInternetConnectionType type;
+            u32 strength = 0;
+            NifmInternetConnectionStatus status;
+            if (R_FAILED(nifmGetInternetConnectionStatus(std::addressof(type), std::addressof(strength), std::addressof(status)))) {
+                return false;
+            }
+            u32 addr = 0;
+            if (R_FAILED(nifmGetCurrentIpAddress(std::addressof(addr))) || addr == 0) {
+                return false;
+            }
+            *ip = addr;
+            return true;
+        }
+
+        /* ---- the link's life: boot, network, sleep ---- */
+
+        /* how often nifm is asked about the network */
+        constexpr u64 NetCheckDownUs = 2'000'000ull;
+        constexpr u64 NetCheckUpUs = 5'000'000ull;
+        /* retries of DNS / socket setup: from Min, doubling up to Max */
+        constexpr u64 RetryMinUs = 2'000'000ull;
+        constexpr u64 RetryMaxUs = 60'000'000ull;
+        /* the server's name is looked up again this often (dynamic DNS) */
+        constexpr u64 ReresolveUs = 600'000'000ull;
+        /* the loop never sleeps longer than this... */
+        constexpr u64 MaxWaitUs = 2'000'000ull;
+        /* ...so a longer gap between two turns means the console was asleep */
+        constexpr u64 SleepGapUs = 10'000'000ull;
+
         alignas(8) constinit u8 g_rx[NXM_NS_MAX_WIRE + 64];
 
+        u64 Backoff(u64 *cur) {
+            const u64 v = *cur;
+            *cur = std::min(*cur * 2, RetryMaxUs);
+            return v;
+        }
+
+        /* Drain the socket into the admin core. False when the socket broke. */
+        bool Receive() {
+            for (int burst = 0; burst < 64; burst++) {
+                struct sockaddr_in sa;
+                socklen_t sl = sizeof(sa);
+                const ssize_t len = ::recvfrom(g_fd, g_rx, sizeof(g_rx), 0, reinterpret_cast<struct sockaddr *>(std::addressof(sa)), std::addressof(sl));
+                if (len < 0) {
+                    return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR || errno == ECONNREFUSED;
+                }
+                const nxm_addr from = {ntohl(sa.sin_addr.s_addr), ntohs(sa.sin_port)};
+                nxm_admin_on_packet(std::addressof(g_admin), from, g_rx, static_cast<size_t>(len), nxm_now_us());
+            }
+            return true;
+        }
+
+        /*
+         * One low-priority thread from boot, whatever the console is doing:
+         *   - waits for the network by asking nifm every 2 s (no request);
+         *   - resolves the server and opens its own UDP socket, retrying with
+         *     backoff; the admin core does the same for the server's answers;
+         *   - otherwise sleeps in poll() until a datagram or the next timer
+         *     (at most 2 s), so a request from the operator is answered at once
+         *     and an idle console costs one short wakeup a second or two;
+         *   - notices the console slept (a gap in the clock: no thread runs
+         *     during sleep) and starts over: new socket, new session. It takes
+         *     no part in sleep itself, so it can never hold sleep up, which a
+         *     psc module that is slow to answer can.
+         * The game session (WanDiscovery) is separate and unchanged: its own
+         * socket, key and nifm request, only while a game has LDN open.
+         */
         void Thread(void *) {
             const auto &uc = NxMeshConfig::Get();
+            bool net_up = false;
+            u32 net_ip = 0;
+            u64 next_net_check = 0;
             bool resolved = false;
-            u64 last_resolve = 0, last_reopen = 0;
+            nxm_addr server = {};
+            u64 next_setup = 0, setup_retry = RetryMinUs, last_resolve = 0;
+            u64 last_turn = nxm_now_us();
+
             for (;;) {
-                const u64 now = nxm_now_us();
-                if (g_fd < 0 && now - last_reopen >= 1'000'000ull) {
-                    last_reopen = now;
-                    g_fd = OpenSocket();
+                u64 now = nxm_now_us();
+
+                if (now - last_turn > SleepGapUs) {
+                    LogFormat("admin: console woke up after %" PRIu64 " s, reconnecting", (now - last_turn) / 1'000'000ull);
+                    CloseSocket();
+                    nxm_admin_pause(std::addressof(g_admin), now);
+                    net_up = false;
+                    next_net_check = 0;
                 }
-                /* the address can change (dynamic DNS); look it up again now and then */
-                if ((!resolved && now - last_resolve >= 5'000'000ull) || (resolved && now - last_resolve >= 600'000'000ull)) {
-                    last_resolve = now;
-                    nxm_addr srv;
-                    if (Resolve(uc.node, std::addressof(srv))) {
-                        if (!resolved || !nxm_addr_eq(srv, g_admin.cfg.server)) {
-                            nxm_admin_start(std::addressof(g_admin), srv, now);
+                last_turn = now;
+
+                if (now >= next_net_check) {
+                    u32 ip = 0;
+                    const bool up = NetworkUp(std::addressof(ip));
+                    if (up && !net_up) {
+                        LogFormat("admin: network up (%u.%u.%u.%u)", ip & 0xFF, (ip >> 8) & 0xFF, (ip >> 16) & 0xFF, ip >> 24);
+                        next_setup = now;
+                        setup_retry = RetryMinUs;
+                    } else if (!up && net_up) {
+                        LogFormat("admin: network down, link paused");
+                        CloseSocket();
+                        nxm_admin_pause(std::addressof(g_admin), now);
+                    } else if (up && ip != net_ip) {
+                        /* a new address (another Wi-Fi, DHCP): the session
+                         * follows by itself, a fresh socket avoids a stale
+                         * binding */
+                        CloseSocket();
+                        next_setup = now;
+                    }
+                    net_up = up;
+                    net_ip = up ? ip : 0;
+                    next_net_check = now + (up ? NetCheckUpUs : NetCheckDownUs);
+                }
+
+                if (net_up && (g_fd < 0 || !resolved || now - last_resolve >= ReresolveUs) && now >= next_setup) {
+                    bool ok = true;
+                    if (g_fd < 0) {
+                        g_fd = OpenSocket();
+                        ok = g_fd >= 0;
+                        if (!ok) LogFormat("admin: no socket yet (%d)", errno);
+                    }
+                    if (ok && (!resolved || now - last_resolve >= ReresolveUs)) {
+                        nxm_addr a;
+                        if (Resolve(uc.node, std::addressof(a))) {
+                            if (!resolved || !nxm_addr_eq(a, server)) {
+                                LogFormat("admin: server %s is %u.%u.%u.%u:%u", uc.node.server_host, a.ip >> 24, (a.ip >> 16) & 0xFF, (a.ip >> 8) & 0xFF, a.ip & 0xFF, a.port);
+                            }
+                            server = a;
+                            resolved = true;
+                            last_resolve = now;
+                        } else if (!resolved) {
+                            LogFormat("admin: cannot resolve '%s' yet", uc.node.server_host);
+                            ok = false;
+                        } else {
+                            /* keep the address we have */
+                            last_resolve = now;
                         }
-                        resolved = true;
+                    }
+                    if (ok) {
+                        setup_retry = RetryMinUs;
+                        /* (re)starts the link if it was paused or never ran */
+                        if (g_admin.paused || !g_admin.started || !nxm_addr_eq(g_admin.cfg.server, server)) {
+                            nxm_admin_start(std::addressof(g_admin), server, now);
+                        }
+                    } else {
+                        next_setup = now + Backoff(std::addressof(setup_retry));
                     }
                 }
-                if (g_fd < 0) {
-                    os::SleepThread(TimeSpan::FromMilliSeconds(100));
-                    continue;
-                }
-                struct pollfd pfd = {g_fd, POLLIN, 0};
-                const int rc = ::poll(std::addressof(pfd), 1, 100);
-                bool broken = rc < 0 || (rc > 0 && (pfd.revents & (POLLHUP | POLLNVAL)));
-                if (rc > 0 && (pfd.revents & POLLERR)) {
-                    int err = 0;
-                    socklen_t el = sizeof(err);
-                    ::getsockopt(g_fd, SOL_SOCKET, SO_ERROR, std::addressof(err), std::addressof(el));
-                    if (err != 0 && err != ECONNREFUSED) broken = true;
-                }
-                if (rc > 0 && (pfd.revents & POLLIN)) {
-                    for (int burst = 0; burst < 64; burst++) {
-                        struct sockaddr_in sa;
-                        socklen_t sl = sizeof(sa);
-                        const ssize_t len = ::recvfrom(g_fd, g_rx, sizeof(g_rx), 0, reinterpret_cast<struct sockaddr *>(std::addressof(sa)), std::addressof(sl));
-                        if (len < 0) {
-                            if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) broken = true;
-                            break;
-                        }
-                        const nxm_addr from = {ntohl(sa.sin_addr.s_addr), ntohs(sa.sin_port)};
-                        nxm_admin_on_packet(std::addressof(g_admin), from, g_rx, static_cast<size_t>(len), nxm_now_us());
+
+                const bool linked = net_up && g_fd >= 0 && resolved && !g_admin.paused;
+                u64 wait = nxm_admin_next_us(std::addressof(g_admin), now, MaxWaitUs);
+                if (next_net_check > now) wait = std::min(wait, next_net_check - now);
+                if (net_up && (g_fd < 0 || !resolved) && next_setup > now) wait = std::min(wait, next_setup - now);
+                const int wait_ms = static_cast<int>((wait + 999) / 1000);
+
+                if (linked) {
+                    struct pollfd pfd = {g_fd, POLLIN, 0};
+                    const int rc = ::poll(std::addressof(pfd), 1, wait_ms);
+                    bool broken = rc < 0 && errno != EINTR;
+                    if (rc > 0 && (pfd.revents & (POLLHUP | POLLNVAL))) broken = true;
+                    if (rc > 0 && (pfd.revents & POLLERR)) {
+                        int err = 0;
+                        socklen_t el = sizeof(err);
+                        ::getsockopt(g_fd, SOL_SOCKET, SO_ERROR, std::addressof(err), std::addressof(el));
+                        if (err != 0 && err != ECONNREFUSED) broken = true;
                     }
+                    if (rc > 0 && (pfd.revents & POLLIN) && !Receive()) broken = true;
+                    if (broken) {
+                        /* the network went away under the socket (Wi-Fi change,
+                         * sleep): a new one after a short wait, and a fresh
+                         * look at the network */
+                        LogFormat("admin: socket error %d, reopening", errno);
+                        CloseSocket();
+                        next_setup = nxm_now_us() + Backoff(std::addressof(setup_retry));
+                        next_net_check = 0;
+                    }
+                    /* never spin, whatever poll() does */
+                    if (rc != 0 && !(pfd.revents & POLLIN)) {
+                        os::SleepThread(TimeSpan::FromMilliSeconds(100));
+                    }
+                } else if (wait_ms > 0) {
+                    os::SleepThread(TimeSpan::FromMilliSeconds(wait_ms));
                 }
-                if (broken) {
-                    /* the network went away under the socket (Wi-Fi change, sleep) */
-                    ::close(g_fd);
-                    g_fd = -1;
-                }
+
                 nxm_admin_tick(std::addressof(g_admin), nxm_now_us());
-                /* never spin, whatever ::poll() does */
-                if (rc != 0 && !(pfd.revents & POLLIN)) {
-                    os::SleepThread(TimeSpan::FromMilliSeconds(100));
-                }
             }
         }
 
@@ -348,11 +485,21 @@ namespace ams::mitm::ldn::admin {
 
     void Start() {
         const auto &uc = NxMeshConfig::Get();
-        if (!uc.remote_admin) {
+        /* Every console in internet mode keeps the link, so the server's
+         * operator sees it at the HOME menu; remote_admin = yes additionally
+         * lets the operator read logs, push updates and restart it. */
+        if (!NxMeshConfig::InternetEnabled()) {
+            if (uc.remote_admin) LogFormat("admin: remote_admin needs mode = internet");
             return;
         }
         if (uc.node.server_host[0] == 0) {
-            LogFormat("admin: remote_admin is on but there is no server in the config");
+            LogFormat("admin: no server in the config, no link");
+            return;
+        }
+        bool has_key = false;
+        for (size_t i = 0; i < sizeof(uc.node.server_key); i++) has_key |= uc.node.server_key[i] != 0;
+        if (!has_key) {
+            LogFormat("admin: no server_key in the config, no link");
             return;
         }
         nxm_adm_cfg cfg = {};
@@ -360,6 +507,7 @@ namespace ams::mitm::ldn::admin {
         util::Strlcpy(cfg.name, uc.name, sizeof(cfg.name));
         util::Strlcpy(cfg.version, GITDESCVER, sizeof(cfg.version));
         cfg.seed = armGetSystemTick();
+        cfg.allow_ops = uc.remote_admin;
         nxm_adm_cbs cb = {};
         cb.send = Send;
         cb.random = Random;
@@ -374,9 +522,10 @@ namespace ams::mitm::ldn::admin {
             LogFormat("admin: could not start the link thread");
             return;
         }
-        os::SetThreadNamePointer(std::addressof(g_thread), "nxmesh::Admin");
+        os::SetThreadNamePointer(std::addressof(g_thread), "nxmesh::Link");
         os::StartThread(std::addressof(g_thread));
-        LogFormat("admin: remote admin on, as '%s', server %s:%u", cfg.name, uc.node.server_host, uc.node.server_port);
+        LogFormat("admin: link from boot as '%s' to %s:%u, remote admin %s", cfg.name, uc.node.server_host, uc.node.server_port,
+                  cfg.allow_ops ? "on" : "off (info only)");
     }
 
 }

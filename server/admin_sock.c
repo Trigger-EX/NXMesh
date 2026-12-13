@@ -228,6 +228,12 @@ void adm_sock_handle(nxm_server *srv, const struct pollfd *fds, int n, uint64_t 
     }
 }
 
+bool adm_sock_busy(void) {
+    for (int i = 0; i < MAX_PENDING; i++)
+        if (g_pending[i].used) return true;
+    return false;
+}
+
 void adm_sock_tick(nxm_server *srv, uint64_t now_us) {
     for (int i = 0; i < MAX_PENDING; i++) {
         pending *p = &g_pending[i];
