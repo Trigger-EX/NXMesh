@@ -1,0 +1,436 @@
+#!/usr/bin/env python3
+"""nxmesh-admin: pull logs from and push updates to consoles, through the server.
+
+Runs on the machine with nxmesh-server and talks to it over its admin socket
+(admin.sock next to the server binary). Consoles show up here when their
+config has `remote_admin = yes`; they keep a link to the server whenever they
+are on and online, so nobody has to do anything at the console.
+
+  nxmesh-admin list                      consoles with their admin link up
+  nxmesh-admin info                      version, uptime, update state
+  nxmesh-admin logs                      download nxmesh's logs and crash reports
+  nxmesh-admin ls [PATH]                 list a folder on the SD card
+  nxmesh-admin get PATH [LOCAL]          download one file
+  nxmesh-admin rm PATH                   delete a log (or a crash report)
+  nxmesh-admin update SD.zip [--reboot]  install a new nxmesh build
+  nxmesh-admin rollback [--reboot]       go back to the previous build
+  nxmesh-admin reboot [--force]          restart the console
+
+With one console online it is picked automatically; otherwise add
+`-c NAME` (its `name` from config.ini) or `-c ID`.
+
+Python 3 standard library only.
+"""
+import argparse
+import datetime
+import hashlib
+import io
+import os
+import socket
+import struct
+import sys
+import time
+import zipfile
+
+OP_INFO, OP_LIST, OP_STAT, OP_READ, OP_PUT_BEGIN, OP_PUT, OP_INSTALL, OP_ROLLBACK, OP_DELETE, OP_REBOOT = range(1, 11)
+CMD_LIST, CMD_RPC = 1, 2
+CHUNK = 1024
+WINDOW = 32
+F_IN_GAME, F_PENDING, F_ROLLED_BACK, F_REBOOT_NEEDED = 1, 2, 4, 8
+
+STATUS = {
+    0: "ok",
+    1: "no such file or folder",
+    2: "SD card read/write error",
+    3: "not allowed (outside the folders remote admin may touch)",
+    4: "bad request",
+    5: "the uploaded file did not arrive intact (size or hash mismatch); nothing was installed",
+    6: "busy: a game is running on the console (use --force to restart anyway)",
+    7: "nothing to roll back",
+    8: "the console's nxmesh does not support this",
+    0xFD: "the console is not online",
+    0xFE: "the console did not answer (it may have gone offline)",
+}
+
+
+class AdminError(Exception):
+    pass
+
+
+def may_write(path):
+    """Same rule as nxm_adm_may_write() on the console."""
+    if path == "config/nxmesh/update" or path.startswith("config/nxmesh/update/"):
+        return False
+    for d in ("atmosphere/contents/4200000000000010/", "switch/ldnmitm_config/", "config/nxmesh/"):
+        if path.startswith(d) and len(path) > len(d):
+            return True
+    return path == "switch/.overlays/ldnmitm_config.ovl"
+
+
+def pstr(s):
+    b = s.encode()
+    if len(b) > 255:
+        raise AdminError(f"path too long: {s}")
+    return bytes([len(b)]) + b
+
+
+class Conn:
+    def __init__(self, path):
+        self.s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            self.s.connect(path)
+        except OSError as e:
+            raise AdminError(f"cannot reach the server's admin socket {path}: {e.strerror}. "
+                             "Is nxmesh-server running (and are you the user it runs as)? --socket sets the path.")
+        self.buf = b""
+        self.tag = 0
+
+    def _send(self, body):
+        self.tag += 1
+        self.s.sendall(struct.pack("<II", len(body) + 4, self.tag) + body)
+        return self.tag
+
+    def _recv(self):
+        while True:
+            if len(self.buf) >= 4:
+                (n,) = struct.unpack_from("<I", self.buf)
+                if len(self.buf) >= 4 + n:
+                    frame, self.buf = self.buf[4:4 + n], self.buf[4 + n:]
+                    tag, status = struct.unpack_from("<IB", frame)
+                    return tag, status, frame[5:]
+            chunk = self.s.recv(65536)
+            if not chunk:
+                raise AdminError("the server closed the admin connection")
+            self.buf += chunk
+
+    def consoles(self):
+        self._send(bytes([CMD_LIST]))
+        _, _, text = self._recv()
+        out = []
+        for line in text.decode(errors="replace").splitlines():
+            f = line.split("\t")
+            if len(f) != 7:
+                continue
+            out.append(dict(id=int(f[0], 16), name=f[1], version=f[2], addr=f[3], flags=int(f[4]),
+                            uptime=int(f[5]), last_ms=int(f[6])))
+        return out
+
+    def rpc_many(self, cid, bodies):
+        """Send requests (pipelined, WINDOW at a time); returns [(status, data)] in order."""
+        results = [None] * len(bodies)
+        tag_to_i = {}
+        nxt = 0
+        while nxt < len(bodies) or tag_to_i:
+            while nxt < len(bodies) and len(tag_to_i) < WINDOW:
+                tag_to_i[self._send(bytes([CMD_RPC]) + struct.pack("<I", cid) + bodies[nxt])] = nxt
+                nxt += 1
+            tag, status, data = self._recv()
+            i = tag_to_i.pop(tag, None)
+            if i is not None:
+                results[i] = (status, data)
+        return results
+
+    def rpc(self, cid, body, ok=(0,)):
+        status, data = self.rpc_many(cid, [body])[0]
+        if status not in ok:
+            raise AdminError(STATUS.get(status, f"error {status}"))
+        return status, data
+
+
+def describe_flags(flags):
+    out = []
+    if flags & F_IN_GAME:
+        out.append("in a game")
+    if flags & F_PENDING:
+        out.append("new version not confirmed yet")
+    if flags & F_REBOOT_NEEDED:
+        out.append("restart needed to apply")
+    if flags & F_ROLLED_BACK:
+        out.append("last update was rolled back")
+    return ", ".join(out)
+
+
+def pick(conn, want):
+    cons = conn.consoles()
+    if not cons:
+        raise AdminError("no console has its admin link up. It needs this nxmesh build, `remote_admin = yes` "
+                         "in config/nxmesh/config.ini, and to be on (not asleep) and online.")
+    # A console that just restarted is listed twice for up to 10 s (its old link
+    # has not timed out yet): keep the one heard from most recently.
+    fresh = {}
+    for c in sorted(cons, key=lambda c: c["last_ms"], reverse=True):
+        fresh[c["name"]] = c
+    cons = list(fresh.values())
+    if want is None:
+        if len(cons) == 1:
+            return cons[0]
+        raise AdminError("several consoles are online, pick one with -c: " + ", ".join(c["name"] for c in cons))
+    for c in cons:
+        if c["name"] == want or f"{c['id']:08x}" == want.lower():
+            return c
+    matches = [c for c in cons if c["name"].lower().startswith(want.lower())]
+    if len(matches) == 1:
+        return matches[0]
+    raise AdminError(f"no console '{want}' online (online: {', '.join(c['name'] for c in cons)})")
+
+
+def stat(conn, cid, path, want_hash):
+    _, d = conn.rpc(cid, bytes([OP_STAT]) + pstr(path) + bytes([1 if want_hash else 0]))
+    is_dir, size = struct.unpack_from("<BQ", d)
+    h = d[9:41] if want_hash and not is_dir else None
+    return bool(is_dir), size, h
+
+
+def listdir(conn, cid, path):
+    out = []
+    while True:
+        _, d = conn.rpc(cid, bytes([OP_LIST]) + pstr(path) + struct.pack("<I", len(out)))
+        count, more = d[0], d[1]
+        pos = 2
+        for _ in range(count):
+            is_dir, size, n = struct.unpack_from("<BQB", d, pos)
+            pos += 10
+            out.append((d[pos:pos + n].decode(errors="replace"), bool(is_dir), size))
+            pos += n
+        if not more or count == 0:
+            return out
+
+
+def human(n):
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1024
+
+
+def download(conn, cid, path, local, quiet=False):
+    """Download a file and check it against the console's own hash."""
+    is_dir, size, want = stat(conn, cid, path, True)
+    if is_dir:
+        raise AdminError(f"{path} is a folder")
+    start = time.time()
+    bodies = [bytes([OP_READ]) + pstr(path) + struct.pack("<QH", off, min(CHUNK, size - off))
+              for off in range(0, size, CHUNK)]
+    data = bytearray()
+    for i in range(0, len(bodies), 512):
+        for status, d in conn.rpc_many(cid, bodies[i:i + 512]):
+            if status != 0:
+                raise AdminError(f"{path}: {STATUS.get(status, status)}")
+            data += d[8:]
+        if not quiet and size > 64 * 1024:
+            print(f"\r  {path}: {human(len(data))} / {human(size)}", end="", flush=True)
+    if not quiet and size > 64 * 1024:
+        print()
+    data = bytes(data[:size])
+    # The hash covers the file as it was when we started. A log that grew
+    # since only gained bytes at the end, which we did not read.
+    if len(data) != size or hashlib.blake2s(data).digest() != want:
+        raise AdminError(f"{path}: download did not match the console's hash (file changed while reading?)")
+    os.makedirs(os.path.dirname(os.path.abspath(local)), exist_ok=True)
+    with open(local, "wb") as f:
+        f.write(data)
+    if not quiet:
+        secs = max(time.time() - start, 1e-3)
+        print(f"  {path} -> {local} ({human(size)}, {human(size / secs)}/s, verified)")
+    return size
+
+
+def upload_files(conn, cid, files):
+    """files: [(dest, bytes)]. Stage every file, then install them together."""
+    for dest, data in files:
+        conn.rpc(cid, bytes([OP_PUT_BEGIN]) + pstr(dest))
+        bodies = [bytes([OP_PUT]) + pstr(dest) + struct.pack("<Q", off) + data[off:off + CHUNK]
+                  for off in range(0, len(data), CHUNK)]
+        start = time.time()
+        for status, _ in conn.rpc_many(cid, bodies):
+            if status != 0:
+                raise AdminError(f"uploading {dest}: {STATUS.get(status, status)}")
+        secs = max(time.time() - start, 1e-3)
+        print(f"  staged {dest} ({human(len(data))}, {human(len(data) / secs)}/s)")
+    body = bytes([OP_INSTALL, len(files)])
+    for dest, data in files:
+        body += pstr(dest) + struct.pack("<Q", len(data)) + hashlib.blake2s(data).digest()
+    status, d = conn.rpc(cid, body, ok=range(256))
+    if status != 0:
+        which = f" ({files[d[0]][0]})" if d and d[0] < len(files) else ""
+        raise AdminError(f"install failed{which}: {STATUS.get(status, status)}")
+
+
+def read_package(path):
+    """An SD package (zip or folder laid out like the SD card) -> [(dest, bytes)]."""
+    entries = []
+    if os.path.isdir(path):
+        for root, _, names in os.walk(path):
+            for n in names:
+                full = os.path.join(root, n)
+                entries.append((os.path.relpath(full, path).replace(os.sep, "/"), open(full, "rb").read()))
+    else:
+        with zipfile.ZipFile(path) as z:
+            for info in z.infolist():
+                if not info.is_dir():
+                    entries.append((info.filename, z.read(info)))
+    # CI artifacts and older packages sometimes put everything under sd/
+    if entries and all(n.startswith("sd/") for n, _ in entries):
+        entries = [(n[3:], d) for n, d in entries]
+    files, skipped = [], []
+    for name, data in entries:
+        name = name.lstrip("/")
+        (files if may_write(name) else skipped).append((name, data))
+    return files, skipped
+
+
+def wait_for_return(conn, name, old_id, timeout=240):
+    print(f"waiting for '{name}' to come back online (up to {timeout // 60} minutes)...")
+    end = time.time() + timeout
+    seen_gone = False
+    while time.time() < end:
+        time.sleep(2)
+        try:
+            cons = conn.consoles()
+        except AdminError:
+            return None
+        cur = [c for c in cons if c["name"] == name]
+        if not any(c["id"] == old_id for c in cur):
+            seen_gone = True
+        new = [c for c in cur if c["id"] != old_id]
+        if seen_gone and new:
+            return new[0]
+    return None
+
+
+def do_reboot(conn, c, force, wait):
+    conn.rpc(c["id"], bytes([OP_REBOOT, 1 if force else 0]))
+    print(f"'{c['name']}' is restarting")
+    if not wait:
+        return
+    back = wait_for_return(conn, c["name"], c["id"])
+    if not back:
+        print("it has not come back yet. That is normal if its Wi-Fi is slow to reconnect; check `list` later.")
+        return
+    time.sleep(3)  # its first hello reports the state before it confirmed the update
+    back = next((x for x in conn.consoles() if x["id"] == back["id"]), back)
+    print(f"back online: version {back['version']}" + (f" ({describe_flags(back['flags'])})" if back["flags"] else ""))
+
+
+def main():
+    default_sock = os.environ.get("NXMESH_ADMIN_SOCKET") or os.path.join(
+        os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "build", "admin.sock")
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--socket", default=default_sock, help=f"server admin socket (default {default_sock})")
+    ap.add_argument("-c", "--console", help="console name or id (not needed when only one is online)")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("list", help="consoles with their admin link up")
+    sub.add_parser("info", help="version, uptime and update state")
+    p = sub.add_parser("ls", help="list a folder on the SD card")
+    p.add_argument("path", nargs="?", default="/")
+    p = sub.add_parser("get", help="download a file")
+    p.add_argument("path")
+    p.add_argument("local", nargs="?")
+    p = sub.add_parser("logs", help="download nxmesh logs and crash reports")
+    p.add_argument("--out", help="folder to save into (default logs/NAME-DATE)")
+    p.add_argument("--crash-reports", type=int, default=5, help="newest crash reports to fetch (default 5)")
+    p.add_argument("--delete", action="store_true", help="delete the nxmesh logs on the console after a verified download")
+    p = sub.add_parser("rm", help="delete a log or crash report")
+    p.add_argument("path")
+    p = sub.add_parser("update", help="install an SD package (zip or folder) and optionally restart")
+    p.add_argument("package")
+    p.add_argument("--reboot", action="store_true", help="restart the console afterwards so it runs the new build")
+    p.add_argument("--force", action="store_true", help="restart even if a game is running")
+    p = sub.add_parser("rollback", help="put back the files the last update replaced")
+    p.add_argument("--reboot", action="store_true")
+    p.add_argument("--force", action="store_true")
+    p = sub.add_parser("reboot", help="restart the console")
+    p.add_argument("--force", action="store_true", help="even if a game is running")
+    p.add_argument("--no-wait", action="store_true")
+    a = ap.parse_args()
+
+    conn = Conn(a.socket)
+    if a.cmd == "list":
+        cons = conn.consoles()
+        if not cons:
+            print("no consoles online")
+        for c in cons:
+            up = str(datetime.timedelta(seconds=c["uptime"]))
+            extra = describe_flags(c["flags"])
+            print(f"{c['name']:<16} {c['id']:08x}  {c['version']:<24} {c['addr']:<22} up {up}" +
+                  (f"  [{extra}]" if extra else ""))
+        return
+
+    c = pick(conn, a.console)
+    cid = c["id"]
+    if a.cmd == "info":
+        _, d = conn.rpc(cid, bytes([OP_INFO]))
+        print(f"address: {c['addr']}")
+        print(d.decode(errors="replace").rstrip())
+    elif a.cmd == "ls":
+        path = a.path.strip("/")
+        for name, is_dir, size in sorted(listdir(conn, cid, path), key=lambda e: (not e[1], e[0].lower())):
+            print(f"{'<dir>':>10}  {name}/" if is_dir else f"{human(size):>10}  {name}")
+    elif a.cmd == "get":
+        path = a.path.strip("/")
+        download(conn, cid, path, a.local or os.path.basename(path))
+    elif a.cmd == "logs":
+        out = a.out or os.path.join("logs", f"{c['name']}-{datetime.datetime.now():%Y%m%d-%H%M%S}")
+        got = []
+        for name, is_dir, size in listdir(conn, cid, ""):
+            if not is_dir and name.startswith("nxmesh") and (name.endswith(".log") or name.endswith(".txt")):
+                download(conn, cid, name, os.path.join(out, name))
+                got.append(name)
+        try:
+            reports = [e for e in listdir(conn, cid, "atmosphere/crash_reports") if not e[1]]
+        except AdminError:
+            reports = []
+        # crash report names start with a timestamp, so the newest sort last
+        for name, _, _ in sorted(reports)[-a.crash_reports:] if a.crash_reports > 0 else []:
+            download(conn, cid, f"atmosphere/crash_reports/{name}", os.path.join(out, "crash_reports", name))
+        _, info = conn.rpc(cid, bytes([OP_INFO]))
+        os.makedirs(out, exist_ok=True)
+        with open(os.path.join(out, "console-info.txt"), "wb") as f:
+            f.write(f"address: {c['addr']}\nfetched: {datetime.datetime.now().isoformat()}\n".encode() + info)
+        if not got and not reports:
+            print("no nxmesh logs on the card. Turn them on with `log = yes` (and `trace = yes` for socket traces) "
+                  "in config/nxmesh/config.ini.")
+        if a.delete:
+            for name in got:
+                conn.rpc(cid, bytes([OP_DELETE]) + pstr(name))
+                print(f"  deleted {name} on the console")
+        print(f"saved in {out}")
+    elif a.cmd == "rm":
+        conn.rpc(cid, bytes([OP_DELETE]) + pstr(a.path.strip("/")))
+        print("deleted")
+    elif a.cmd == "update":
+        files, skipped = read_package(a.package)
+        for name, _ in skipped:
+            print(f"  skipping {name} (not part of nxmesh)")
+        if not files:
+            raise AdminError("the package has no nxmesh files (expected atmosphere/contents/4200000000000010/...)")
+        if len(files) > 16:
+            raise AdminError("too many files in one update (16 at most)")
+        if c["flags"] & F_PENDING:
+            raise AdminError("the console is still on an unconfirmed update; wait for it to confirm or roll back")
+        print(f"updating '{c['name']}' (now {c['version']}) with {len(files)} file(s)")
+        upload_files(conn, cid, files)
+        print("installed and verified. The previous files are kept as a backup on the console.")
+        if a.reboot:
+            do_reboot(conn, c, a.force, True)
+        else:
+            print("it takes effect when the console restarts: run `nxmesh-admin reboot` when no one is playing.")
+    elif a.cmd == "rollback":
+        conn.rpc(cid, bytes([OP_ROLLBACK]))
+        print("previous files restored")
+        if a.reboot:
+            do_reboot(conn, c, a.force, True)
+        else:
+            print("it takes effect when the console restarts (nxmesh-admin reboot)")
+    elif a.cmd == "reboot":
+        do_reboot(conn, c, a.force, not a.no_wait)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except AdminError as e:
+        print(f"error: {e}", file=sys.stderr)
+        sys.exit(1)
+    except KeyboardInterrupt:
+        sys.exit(130)

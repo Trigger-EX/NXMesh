@@ -18,6 +18,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "admin_sock.h"
 #include "nxm/server.h"
 
 static int g_fd = -1;
@@ -76,20 +77,19 @@ static void tai64n(void *user, uint8_t out[12]) {
     for (int i = 0; i < 4; i++) out[8 + i] = (uint8_t)((uint32_t)ts.tv_nsec >> (24 - 8 * i));
 }
 
-/* server.key next to the binary, unless --key says otherwise */
-static void default_key_path(char *out, size_t size) {
+/* `name` next to the binary (server.key, admin.sock), unless an option says otherwise */
+static void default_path(char *out, size_t size, const char *name) {
     char exe[PATH_MAX];
     ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
     if (n > 0) {
         exe[n] = 0;
         char *slash = strrchr(exe, '/');
-        if (slash && (size_t)(slash - exe) + sizeof("/server.key") <= size) {
-            memcpy(out, exe, (size_t)(slash - exe));
-            memcpy(out + (slash - exe), "/server.key", sizeof("/server.key"));
+        if (slash && (size_t)(slash - exe) + 1 + strlen(name) + 1 <= size) {
+            snprintf(out, size, "%.*s/%s", (int)(slash - exe), exe, name);
             return;
         }
     }
-    snprintf(out, size, "server.key");
+    snprintf(out, size, "%s", name);
 }
 
 /* Load the private key, or make one. 0 on success. */
@@ -133,13 +133,15 @@ static void on_signal(int sig) {
 
 static void usage(const char *argv0) {
     fprintf(stderr,
-            "usage: %s [--port N] [--bind ADDR] [--key FILE] [--print-key] [--verbose]\n"
+            "usage: %s [--port N] [--bind ADDR] [--key FILE] [--print-key] [--admin-socket PATH] [--verbose]\n"
             "  --port N     UDP port to listen on (default %d)\n"
             "  --bind ADDR  IPv4 address to bind (default 0.0.0.0)\n"
             "  --key FILE   private key file (default: server.key next to this program;\n"
             "               created on first start). Keep it private and keep it: players\n"
             "               pin the public key, so a new file means new configs for all.\n"
             "  --print-key  print the public key players need, then exit\n"
+            "  --admin-socket PATH  where tools/nxmesh-admin connects (default: admin.sock\n"
+            "               next to this program; 'none' turns it off)\n"
             "  --verbose    log a stats line every 10 s\n",
             argv0, 11453);
 }
@@ -147,13 +149,15 @@ static void usage(const char *argv0) {
 int main(int argc, char **argv) {
     int port = 11453;
     const char *bind_addr = "0.0.0.0";
-    char key_path[PATH_MAX];
-    default_key_path(key_path, sizeof(key_path));
+    char key_path[PATH_MAX], adm_path[PATH_MAX];
+    default_path(key_path, sizeof(key_path), "server.key");
+    default_path(adm_path, sizeof(adm_path), "admin.sock");
     bool print_key = false;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--port") && i + 1 < argc) port = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--key") && i + 1 < argc) snprintf(key_path, sizeof(key_path), "%s", argv[++i]);
         else if (!strcmp(argv[i], "--print-key")) print_key = true;
+        else if (!strcmp(argv[i], "--admin-socket") && i + 1 < argc) snprintf(adm_path, sizeof(adm_path), "%s", argv[++i]);
         else if (!strcmp(argv[i], "--bind") && i + 1 < argc) bind_addr = argv[++i];
         else if (!strcmp(argv[i], "--verbose")) g_verbose = true;
         else { usage(argv[0]); return 2; }
@@ -213,6 +217,7 @@ int main(int argc, char **argv) {
     cfg.seed = seed;
     cfg.send = do_send;
     cfg.log = log_line;
+    cfg.adm_resp = adm_sock_on_resp;
     cfg.random = rand_bytes;
     cfg.tai64n = tai64n;
     nxm_server_init(srv, &cfg);
@@ -227,14 +232,23 @@ int main(int argc, char **argv) {
     log_line(NULL, line);
     snprintf(line, sizeof(line), "server_key = %s   (players put this line in config/nxmesh/config.ini)", pub64);
     log_line(NULL, line);
+    if (strcmp(adm_path, "none") != 0 && adm_sock_open(adm_path) == 0) {
+        snprintf(line, sizeof(line), "admin socket %s (tools/nxmesh-admin)", adm_path);
+        log_line(NULL, line);
+    }
 
     uint8_t pkt[NXM_MAX_PACKET + 64];
     uint64_t last_tick = 0, last_stats = now_us();
     while (!g_stop) {
-        struct pollfd pfd = {g_fd, POLLIN, 0};
-        int rc = poll(&pfd, 1, 20);
+        struct pollfd pfds[1 + ADM_SOCK_MAX_FDS];
+        pfds[0].fd = g_fd;
+        pfds[0].events = POLLIN;
+        pfds[0].revents = 0;
+        int n_adm = adm_sock_pollfds(pfds + 1);
+        int rc = poll(pfds, (nfds_t)(1 + n_adm), 20);
         uint64_t now = now_us();
-        if (rc > 0 && (pfd.revents & POLLIN)) {
+        if (rc > 0) adm_sock_handle(srv, pfds + 1, n_adm, now);
+        if (rc > 0 && (pfds[0].revents & POLLIN)) {
             for (int burst = 0; burst < 256; burst++) {
                 struct sockaddr_in from;
                 socklen_t fl = sizeof(from);
@@ -246,6 +260,7 @@ int main(int argc, char **argv) {
         }
         if (now - last_tick >= 20000) {
             nxm_server_tick(srv, now);
+            adm_sock_tick(srv, now);
             last_tick = now;
         }
         if (g_verbose && now - last_stats >= 10000000ull) {
@@ -258,6 +273,7 @@ int main(int argc, char **argv) {
         }
     }
     log_line(NULL, "shutting down");
+    adm_sock_close();
     free(srv);
     close(g_fd);
     return 0;

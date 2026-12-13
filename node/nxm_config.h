@@ -15,6 +15,10 @@ typedef struct {
     bool observe;
     bool log;
     bool trace; /* record game socket calls to sdmc:/nxmesh-trace.log (debugging) */
+    /* remote_admin = yes: keep a link to the server so its operator can pull
+     * logs and push updates (nxm/admin.h). Off unless the owner turns it on. */
+    bool remote_admin;
+    char name[32]; /* how this console shows up for the operator */
     nxm_node_cfg node;
 } nxm_user_cfg;
 

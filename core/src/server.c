@@ -31,6 +31,7 @@ void nxm_server_init(nxm_server *s, const nxm_srv_cfg *cfg) {
     memset(s, 0, sizeof(*s));
     s->send = cfg->send;
     s->log = cfg->log;
+    s->adm_resp = cfg->adm_resp;
     s->random = cfg->random;
     s->tai64n = cfg->tai64n;
     s->user = cfg->user;
@@ -463,6 +464,60 @@ static void on_relay(nxm_server *s, nxm_srv_client *c, nxm_rd *r) {
     s->send(s->user, s->clients[room->members[dst]].addr, inner, inner_len);
 }
 
+/* A console's remote admin link says hello (every 2 s); WELCOME is the answer
+ * and its keepalive. */
+static void on_adm_hello(nxm_server *s, nxm_srv_client *c, nxm_rd *r) {
+    uint16_t adm_ver = nxm_rd_u16(r);
+    uint8_t flags = nxm_rd_u8(r);
+    uint32_t uptime = nxm_rd_u32(r);
+    char name[32], version[32];
+    nxm_rd_copy(r, name, sizeof(name));
+    nxm_rd_copy(r, version, sizeof(version));
+    if (r->err || adm_ver == 0) { s->stats.packets_bad++; return; }
+    name[sizeof(name) - 1] = 0;
+    version[sizeof(version) - 1] = 0;
+    /* a game session cannot turn into an admin link or back */
+    if (c->hello && !c->adm) { s->stats.packets_bad++; return; }
+    if (!c->adm) {
+        c->adm = true;
+        slog(s, "admin link up: console '%s' (%s) as %08x from %u.%u.%u.%u:%u", name, version, c->id, c->addr.ip >> 24,
+             (c->addr.ip >> 16) & 255, (c->addr.ip >> 8) & 255, c->addr.ip & 255, c->addr.port);
+    }
+    c->adm_flags = flags;
+    c->adm_uptime_s = uptime;
+    memcpy(c->adm_name, name, sizeof(name));
+    memcpy(c->adm_version, version, sizeof(version));
+    send_welcome(s, c, false);
+}
+
+static void on_adm_resp(nxm_server *s, nxm_srv_client *c, nxm_rd *r) {
+    uint32_t req_id = nxm_rd_u32(r);
+    uint8_t status = nxm_rd_u8(r);
+    if (r->err || !c->adm) { s->stats.packets_bad++; return; }
+    size_t len = nxm_rd_left(r);
+    const uint8_t *data = nxm_rd_bytes(r, len);
+    if (s->adm_resp) s->adm_resp(s->user, c->id, req_id, status, data, len);
+}
+
+const nxm_srv_client *nxm_server_adm_client(const nxm_server *s, uint32_t client_id) {
+    const nxm_srv_client *c = &s->clients[client_id & CLIENT_INDEX_MASK];
+    return c->used && c->adm && c->id == client_id ? c : NULL;
+}
+
+int nxm_server_adm_request(nxm_server *s, uint32_t client_id, uint32_t req_id, const uint8_t *body, size_t len) {
+    nxm_srv_client *c = (nxm_srv_client *)nxm_server_adm_client(s, client_id);
+    if (!c) return -1;
+    uint8_t buf[NXM_MAX_PACKET];
+    nxm_wr w;
+    nxm_wr_init(&w, buf, sizeof(buf));
+    nxm_wr_hdr(&w, NXM_T_ADM_REQ, c->id);
+    nxm_wr_u32(&w, req_id);
+    nxm_wr_bytes(&w, body, len);
+    if (w.err) return -1;
+    srv_tx(s, c, buf, w.pos);
+    return 0;
+}
+
 void nxm_server_on_packet(nxm_server *s, nxm_addr from, const uint8_t *data, size_t len, uint64_t now_us) {
     s->now_us = now_us;
     s->stats.packets_in++;
@@ -499,7 +554,13 @@ void nxm_server_on_packet(nxm_server *s, nxm_addr from, const uint8_t *data, siz
     uint8_t ver = 0;
     int type = nxm_rd_hdr(&r, NULL, &ver);
     if (type < 0 || ver != NXM_VERSION) { s->stats.packets_bad++; return; }
-    if (type == NXM_T_HELLO) { on_hello(s, c, &r, now_us); return; }
+    if (type == NXM_T_ADM_HELLO) { on_adm_hello(s, c, &r); return; }
+    if (type == NXM_T_ADM_RESP) { on_adm_resp(s, c, &r); return; }
+    if (type == NXM_T_HELLO) {
+        if (c->adm) { s->stats.packets_bad++; return; }
+        on_hello(s, c, &r, now_us);
+        return;
+    }
     if (!c->hello) { send_err(s, c, NXM_E_NEED_HELLO); return; }
 
     switch (type) {
@@ -560,7 +621,8 @@ void nxm_server_tick(nxm_server *s, uint64_t now_us) {
         nxm_srv_client *c = &s->clients[i];
         if (!c->used) continue;
         if (now_us - c->last_rx_us > NXM_SRV_CLIENT_TIMEOUT_US) {
-            slog(s, "client %08x timed out", c->id);
+            if (c->adm) slog(s, "admin link down: console '%s' (%08x) silent for 10 s", c->adm_name, c->id);
+            else slog(s, "client %08x timed out", c->id);
             client_free(s, c, now_us);
             continue;
         }

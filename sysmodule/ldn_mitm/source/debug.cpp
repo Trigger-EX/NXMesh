@@ -102,7 +102,16 @@ namespace ams::log
         {
             std::scoped_lock lk(g_file_log_lock);
             BACKUP_TLS();
-            R_ABORT_UNLESS(fs::OpenFile(&LogFile, LogFilePath, fs::OpenMode_Write | fs::OpenMode_AllowAppend));
+            if (R_FAILED(fs::OpenFile(&LogFile, LogFilePath, fs::OpenMode_Write | fs::OpenMode_AllowAppend))) {
+                /* The log was deleted (nxmesh-admin logs --delete): start a new
+                 * one instead of taking the console down. */
+                if (R_FAILED(fs::CreateFile(LogFilePath, 0)) ||
+                    R_FAILED(fs::OpenFile(&LogFile, LogFilePath, fs::OpenMode_Write | fs::OpenMode_AllowAppend))) {
+                    RESTORE_TLS();
+                    return;
+                }
+                LogOffset = 0;
+            }
 
             LogPrefix();
             char buf[0x100];

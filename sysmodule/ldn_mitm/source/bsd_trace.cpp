@@ -100,7 +100,12 @@ namespace ams::mitm::bsd::trace {
         void Append(const char *path, const char *buf, size_t len, s64 *offset) {
             fs::FileHandle f;
             if (R_FAILED(fs::OpenFile(std::addressof(f), path, fs::OpenMode_Write | fs::OpenMode_AllowAppend))) {
-                return;
+                /* deleted under us (nxmesh-admin logs --delete): start a new one */
+                if (R_FAILED(fs::CreateFile(path, 0)) ||
+                    R_FAILED(fs::OpenFile(std::addressof(f), path, fs::OpenMode_Write | fs::OpenMode_AllowAppend))) {
+                    return;
+                }
+                *offset = 0;
             }
             if (R_SUCCEEDED(fs::WriteFile(f, *offset, buf, len, fs::WriteOption::Flush))) {
                 *offset += len;

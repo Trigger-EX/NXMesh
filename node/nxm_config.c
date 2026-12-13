@@ -8,6 +8,7 @@ void nxm_config_defaults(nxm_user_cfg *cfg) {
     cfg->node.redundancy = NXM_REDUNDANCY_AUTO;
     cfg->node.local_ip = 0x7F000001u;
     strcpy(cfg->node.lobby, "public");
+    strcpy(cfg->name, "switch");
 }
 
 static bool is_space(char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; }
@@ -59,6 +60,13 @@ static void set(nxm_user_cfg *cfg, const char *k, size_t klen, const char *v, bo
         if (nxm_ns_key_from_base64(cfg->node.server_key, v) != 0) memset(cfg->node.server_key, 0, 32);
     } else if (key_is(k, klen, "trace")) {
         cfg->trace = truthy(v);
+    } else if (key_is(k, klen, "remote_admin")) {
+        cfg->remote_admin = truthy(v);
+    } else if (key_is(k, klen, "name")) {
+        size_t n = strlen(v);
+        if (n > sizeof(cfg->name) - 1) n = sizeof(cfg->name) - 1;
+        memset(cfg->name, 0, sizeof(cfg->name));
+        memcpy(cfg->name, v, n);
     }
 }
 
