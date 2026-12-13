@@ -56,7 +56,7 @@ if [ -f /etc/dhcpcd.conf ]; then
     grep -qs '^denyinterfaces.*ldn\*' /etc/dhcpcd.conf || echo 'denyinterfaces ldn*' >> /etc/dhcpcd.conf
 fi
 if [ -d /etc/NetworkManager/conf.d ]; then
-    printf '[keyfile]\nunmanaged-devices=interface-name:ldn*\n' > /etc/NetworkManager/conf.d/nxmesh-ldn.conf
+    printf '[keyfile]\nunmanaged-devices=interface-name:ldn*;driver:rtw_8812au\n' > /etc/NetworkManager/conf.d/nxmesh-ldn.conf
     systemctl reload NetworkManager 2>/dev/null || true
 fi
 

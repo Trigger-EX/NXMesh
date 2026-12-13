@@ -68,7 +68,7 @@ sudo depmod -a
 ```
 
 Keep `wpa_supplicant` off the station interfaces: add `denyinterfaces ldn*`
-to `/etc/dhcpcd.conf`, or with NetworkManager put `unmanaged-devices=interface-name:ldn*`
+to `/etc/dhcpcd.conf`, or with NetworkManager put `unmanaged-devices=interface-name:ldn*;driver:rtw_8812au`
 under `[keyfile]` in `/etc/NetworkManager/conf.d/nxmesh-ldn.conf` (`install.sh` does both).
 
 ## 2. Build

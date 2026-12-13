@@ -166,9 +166,10 @@ install -d "$ROOT/etc/systemd/system/multi-user.target.wants"
 for s in nxmesh-import nxmesh-bridge; do
     ln -sfn "/etc/systemd/system/$s.service" "$ROOT/etc/systemd/system/multi-user.target.wants/$s.service"
 done
-# the Pi's own network manager stays off the station interfaces
+# the Pi's own network manager stays off the adapter and its station
+# interfaces (else it may join the home Wi-Fi on the adapter, not the Pi's own)
 install -d "$ROOT/etc/NetworkManager/conf.d"
-printf '[keyfile]\nunmanaged-devices=interface-name:ldn*\n' > "$ROOT/etc/NetworkManager/conf.d/nxmesh-ldn.conf"
+printf '[keyfile]\nunmanaged-devices=interface-name:ldn*;driver:rtw_8812au\n' > "$ROOT/etc/NetworkManager/conf.d/nxmesh-ldn.conf"
 # a hung Pi reboots itself
 install -d "$ROOT/etc/systemd/system.conf.d"
 printf '[Manager]\nRuntimeWatchdogSec=15s\n' > "$ROOT/etc/systemd/system.conf.d/nxmesh-watchdog.conf"
