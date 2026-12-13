@@ -76,8 +76,13 @@ typedef struct nxm_server {
 
 void nxm_server_init(nxm_server *s, uint64_t seed, nxm_srv_send_fn send, nxm_srv_log_fn log, void *user);
 void nxm_server_on_packet(nxm_server *s, nxm_addr from, const uint8_t *data, size_t len, uint64_t now_us);
-/* Call at least every ~50 ms. */
+/* Call at least every ~50 ms, unless nxm_server_idle() says there is nothing
+ * to do. */
 void nxm_server_tick(nxm_server *s, uint64_t now_us);
+/* True when no timer is pending: nobody to time out or retransmit to. The
+ * embedder may then block until the next datagram without calling tick. Any
+ * state that adds a timer must make this return false while it is live. */
+bool nxm_server_idle(const nxm_server *s);
 
 #ifdef __cplusplus
 }

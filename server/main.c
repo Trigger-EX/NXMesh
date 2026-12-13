@@ -1,7 +1,14 @@
 /*
  * nxmesh-server: room directory, NAT rendezvous and fallback relay.
  * One UDP port, one thread, no dependencies. Game-agnostic.
+ *
+ * Idle sleep: with no clients registered there are no timers to run, so the
+ * loop blocks in ppoll() with no timeout and uses no CPU until a datagram
+ * arrives. The kernel wakes it the moment one does, so the first packet from
+ * a connecting console is answered just as fast as before. With clients, the
+ * loop keeps its 20 ms tick exactly as it was.
  */
+#define _GNU_SOURCE /* ppoll */
 #include <arpa/inet.h>
 #include <errno.h>
 #include <netinet/in.h>
@@ -15,6 +22,9 @@
 #include <unistd.h>
 
 #include "nxm/server.h"
+
+#define TICK_US 20000ull
+#define STATS_US 10000000ull
 
 static int g_fd = -1;
 static volatile sig_atomic_t g_stop;
@@ -63,7 +73,7 @@ static void usage(const char *argv0) {
             "usage: %s [--port N] [--bind ADDR] [--verbose]\n"
             "  --port N     UDP port to listen on (default %d)\n"
             "  --bind ADDR  IPv4 address to bind (default 0.0.0.0)\n"
-            "  --verbose    log a stats line every 10 s\n",
+            "  --verbose    log a stats line every 10 s while clients are connected\n",
             argv0, 11453);
 }
 
@@ -101,8 +111,22 @@ int main(int argc, char **argv) {
 #endif
     if (bind(g_fd, (struct sockaddr *)&sa, sizeof(sa)) != 0) { perror("bind"); return 1; }
 
-    signal(SIGINT, on_signal);
-    signal(SIGTERM, on_signal);
+    /* Keep SIGINT/SIGTERM blocked except inside ppoll(), so a signal can't
+     * slip in between the g_stop check and an untimed wait and leave the
+     * server asleep until the next packet. */
+    struct sigaction sact;
+    memset(&sact, 0, sizeof(sact));
+    sact.sa_handler = on_signal;
+    sigemptyset(&sact.sa_mask);
+    sigaction(SIGINT, &sact, NULL);
+    sigaction(SIGTERM, &sact, NULL);
+    sigset_t block, waitmask;
+    sigemptyset(&block);
+    sigaddset(&block, SIGINT);
+    sigaddset(&block, SIGTERM);
+    sigprocmask(SIG_BLOCK, &block, &waitmask);
+    sigdelset(&waitmask, SIGINT);
+    sigdelset(&waitmask, SIGTERM);
 
     nxm_server *srv = malloc(sizeof(*srv));
     if (!srv) return 1;
@@ -121,9 +145,25 @@ int main(int argc, char **argv) {
 
     uint8_t pkt[NXM_MAX_PACKET + 64];
     uint64_t last_tick = 0, last_stats = now_us();
+    bool asleep = false;
     while (!g_stop) {
+        /* Idle: nobody registered, nothing to time out or retransmit. Wait
+         * for the next datagram with no timeout. */
+        bool idle = nxm_server_idle(srv);
+        if (idle && !asleep) {
+            log_line(NULL, "idle: no clients, sleeping until a packet arrives");
+            asleep = true;
+        } else if (!idle && asleep) {
+            snprintf(line, sizeof(line), "awake: %u client%s connected", srv->stats.clients,
+                     srv->stats.clients == 1 ? "" : "s");
+            log_line(NULL, line);
+            asleep = false;
+        }
+        /* active: same 20 ms poll as before this change */
+        struct timespec tmo = {0, (long)(TICK_US * 1000ull)};
         struct pollfd pfd = {g_fd, POLLIN, 0};
-        int rc = poll(&pfd, 1, 20);
+        int rc = ppoll(&pfd, 1, idle ? NULL : &tmo, &waitmask);
+        if (rc < 0 && errno != EINTR) { perror("ppoll"); break; }
         uint64_t now = now_us();
         if (rc > 0 && (pfd.revents & POLLIN)) {
             for (int burst = 0; burst < 256; burst++) {
@@ -135,11 +175,11 @@ int main(int argc, char **argv) {
                 nxm_server_on_packet(srv, a, pkt, (size_t)len, now);
             }
         }
-        if (now - last_tick >= 20000) {
+        if (now - last_tick >= TICK_US) {
             nxm_server_tick(srv, now);
             last_tick = now;
         }
-        if (g_verbose && now - last_stats >= 10000000ull) {
+        if (g_verbose && !idle && now - last_stats >= STATS_US) {
             last_stats = now;
             snprintf(line, sizeof(line), "stats: %u clients, %u rooms, %llu pkts in (%llu bad), %llu relayed (%llu bytes)",
                      srv->stats.clients, srv->stats.rooms, (unsigned long long)srv->stats.packets_in,

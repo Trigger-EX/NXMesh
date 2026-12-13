@@ -260,6 +260,7 @@ static void t_timeouts(void) {
     printf("timeouts\n");
     sim s;
     sim_init(&s, 3);
+    CHECK(nxm_server_idle(s.srv), "fresh server is idle");
     sim_node *h = sim_add_client(&s, SIM_NAT_CONE, 1, "", NXM_REDUNDANCY_AUTO);
     sim_node *a = sim_add_client(&s, SIM_NAT_CONE, 2, "", NXM_REDUNDANCY_AUTO);
     sim_node *b = sim_add_client(&s, SIM_NAT_CONE, 3, "", NXM_REDUNDANCY_AUTO);
@@ -276,6 +277,10 @@ static void t_timeouts(void) {
     sim_run(&s, 12 * SEC);
     CHECK(!a->cli.in_room && a->n_closed == 1, "station told when host vanishes (reason %d)", a->last_close_reason);
     CHECK(s.srv->stats.rooms == 0 && s.srv->stats.clients == 1, "server cleaned up: %u rooms %u clients", s.srv->stats.rooms, s.srv->stats.clients);
+    CHECK(!nxm_server_idle(s.srv), "server not idle while a client is registered");
+    a->down = true; /* last console goes */
+    sim_run(&s, 12 * SEC);
+    CHECK(s.srv->stats.clients == 0 && nxm_server_idle(s.srv), "server idle once everyone timed out");
     sim_free(&s);
 }
 

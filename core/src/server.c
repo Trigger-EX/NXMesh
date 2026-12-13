@@ -508,3 +508,8 @@ void nxm_server_tick(nxm_server *s, uint64_t now_us) {
             push_state(s, c, now_us);
     }
 }
+
+bool nxm_server_idle(const nxm_server *s) {
+    /* every timer in tick() belongs to a registered client */
+    return s->stats.clients == 0;
+}
