@@ -56,6 +56,13 @@ make
 ./build/nxmesh-server --port 11453 --verbose
 ```
 
+While no console is connected the server sleeps: it waits on its socket with
+no timer and uses no CPU, and logs `idle: no clients, sleeping until a packet
+arrives`. The first packet from a console wakes it straight away (the kernel
+wakes it, nothing polls), so connecting is as quick as before, and it logs
+`awake: 1 client connected`. It goes back to sleep about 10 s after the last
+console leaves.
+
 To keep it running across reboots, use the systemd unit in
 [`server/nxmesh-server.service`](server/nxmesh-server.service) (edit the user
 and paths in it first):
