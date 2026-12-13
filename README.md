@@ -139,9 +139,15 @@ Without a config file, or with `mode = lan`, it behaves like stock ldn_mitm.
 
 ## Remote admin: logs and updates without touching the console
 
+Every console in internet mode connects to the server as soon as it has a
+network after boot, at the HOME menu, whatever game (if any) is running later.
+It no longer waits for a game to open local wireless, so `nxmesh-admin list`
+shows every console that is on and online, with its version.
+
 For a console that is somewhere else (a friend testing at home), the server
-operator can pull logs and push a new nxmesh build through the server. The
-person with the console only has to keep it on and online.
+operator can also pull logs and push a new nxmesh build through the server.
+That part is opt-in on the console. The person with the console only has to
+keep it on and online.
 
 **On the console** (set this up once, before handing it over), add to
 `config/nxmesh/config.ini`:
@@ -153,8 +159,10 @@ log = yes            ; if you want sdmc:/nxmesh.log to collect data
 ```
 
 Also set **System Settings > Sleep Mode > Auto-Sleep** to *Never* while it is
-docked: a sleeping Switch is offline. Off unless `remote_admin = yes`: nobody
-can read or change anything on a console that has not opted in.
+docked: a sleeping Switch is offline (it reconnects by itself within seconds of
+waking up). Without `remote_admin = yes` the console still connects and
+answers `info`, but nobody can read or change anything on it: `list` shows it
+as *remote admin off: info only*.
 
 **On the server** (as the user it runs as, e.g. over SSH):
 
@@ -177,10 +185,21 @@ user and root.
 
 How it works:
 
-- The console keeps a second, tiny session with the server from boot (a
-  hello every 2 s), separate from game traffic and encrypted and
-  authenticated like everything else: it only accepts your server's key.
-  It connects outward, so the friend's router needs nothing.
+- The console keeps a second, tiny session with the server from boot,
+  separate from game traffic and encrypted and authenticated like everything
+  else: it only accepts your server's key. It connects outward, so the
+  friend's router needs nothing.
+- It is cheap: one ~150-byte hello every 25 s while connected (enough to keep
+  a home router's UDP mapping open), a new handshake every 2 minutes, and
+  backing off from 2 s to 60 s while the server does not answer. On the
+  console it is one low-priority thread that sleeps until a packet or its next
+  timer; it asks nifm whether the network is up instead of submitting a
+  request, so it never keeps Wi-Fi up or holds the local-network request
+  (only a game's LDN session does that, as before). It takes no part in sleep:
+  after a wake-up it notices the gap and reconnects.
+- The server ticks once a second while only these links are connected (20 ms
+  only while a game session or an admin request needs it), and drops a link
+  it has not heard from for 90 s.
 - Transfers are 1 KB chunks over that session, resent until answered, and
   checked end to end with BLAKE2s-256: a download is compared with the
   console's own hash of the file, an upload is installed only if every

@@ -233,6 +233,7 @@ static void client_leave_room(nxm_server *s, nxm_srv_client *c, uint8_t host_rea
 static void client_free(nxm_server *s, nxm_srv_client *c, uint64_t now_us) {
     client_leave_room(s, c, NXM_CLOSE_DESTROYED_BY_SYSTEM, now_us);
     nxm_ns_peer_clear(&s->ns, client_index(s, c));
+    if (c->adm) s->stats.adm_clients--;
     c->used = false;
     s->stats.clients--;
 }
@@ -480,6 +481,7 @@ static void on_adm_hello(nxm_server *s, nxm_srv_client *c, nxm_rd *r) {
     if (c->hello && !c->adm) { s->stats.packets_bad++; return; }
     if (!c->adm) {
         c->adm = true;
+        s->stats.adm_clients++;
         slog(s, "admin link up: console '%s' (%s) as %08x from %u.%u.%u.%u:%u", name, version, c->id, c->addr.ip >> 24,
              (c->addr.ip >> 16) & 255, (c->addr.ip >> 8) & 255, c->addr.ip & 255, c->addr.port);
     }
@@ -620,8 +622,11 @@ void nxm_server_tick(nxm_server *s, uint64_t now_us) {
     for (int i = 0; i < NXM_SRV_MAX_CLIENTS; i++) {
         nxm_srv_client *c = &s->clients[i];
         if (!c->used) continue;
-        if (now_us - c->last_rx_us > NXM_SRV_CLIENT_TIMEOUT_US) {
-            if (c->adm) slog(s, "admin link down: console '%s' (%08x) silent for 10 s", c->adm_name, c->id);
+        uint64_t timeout = c->adm ? NXM_ADM_SERVER_TIMEOUT_US : NXM_SRV_CLIENT_TIMEOUT_US;
+        if (now_us - c->last_rx_us > timeout) {
+            if (c->adm)
+                slog(s, "admin link down: console '%s' (%08x) silent for %llu s", c->adm_name, c->id,
+                     (unsigned long long)(timeout / 1000000ull));
             else slog(s, "client %08x timed out", c->id);
             client_free(s, c, now_us);
             continue;
@@ -629,4 +634,12 @@ void nxm_server_tick(nxm_server *s, uint64_t now_us) {
         if (c->acked_version != c->push_version && now_us - c->last_push_us >= NXM_SRV_PUSH_INTERVAL_US)
             push_state(s, c, now_us);
     }
+}
+
+uint64_t nxm_server_poll_hint_us(const nxm_server *s) {
+    if (s->stats.clients == 0) return 0;
+    /* rooms only exist with game clients in them, but be explicit: room state
+     * pushes retransmit every 300 ms */
+    if (s->stats.rooms > 0 || s->stats.clients > s->stats.adm_clients) return NXM_SRV_TICK_US;
+    return NXM_SRV_SLOW_TICK_US;
 }

@@ -245,7 +245,18 @@ int main(int argc, char **argv) {
         pfds[0].events = POLLIN;
         pfds[0].revents = 0;
         int n_adm = adm_sock_pollfds(pfds + 1);
-        int rc = poll(pfds, (nfds_t)(1 + n_adm), 20);
+        /* No clients: nothing to time out, sleep until a packet (or the admin
+         * tool) arrives. Only admin links (consoles at the HOME menu): a 1 s
+         * tick is plenty. A game session or an admin request in flight: the
+         * usual 20 ms. A packet wakes us at once in every case. */
+        uint64_t hint = nxm_server_poll_hint_us(srv);
+        if (adm_sock_busy() && (hint == 0 || hint > NXM_SRV_TICK_US)) hint = NXM_SRV_TICK_US;
+        int timeout_ms = -1;
+        if (hint) {
+            uint64_t since = now_us() - last_tick;
+            timeout_ms = since >= hint ? 0 : (int)((hint - since + 999) / 1000ull);
+        }
+        int rc = poll(pfds, (nfds_t)(1 + n_adm), timeout_ms);
         uint64_t now = now_us();
         if (rc > 0) adm_sock_handle(srv, pfds + 1, n_adm, now);
         if (rc > 0 && (pfds[0].revents & POLLIN)) {
@@ -258,7 +269,7 @@ int main(int argc, char **argv) {
                 nxm_server_on_packet(srv, a, pkt, (size_t)len, now);
             }
         }
-        if (now - last_tick >= 20000) {
+        if (hint && now - last_tick >= hint) {
             nxm_server_tick(srv, now);
             adm_sock_tick(srv, now);
             last_tick = now;

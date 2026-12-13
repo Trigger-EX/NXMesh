@@ -36,13 +36,13 @@ OP_INFO, OP_LIST, OP_STAT, OP_READ, OP_PUT_BEGIN, OP_PUT, OP_INSTALL, OP_ROLLBAC
 CMD_LIST, CMD_RPC = 1, 2
 CHUNK = 1024
 WINDOW = 32
-F_IN_GAME, F_PENDING, F_ROLLED_BACK, F_REBOOT_NEEDED = 1, 2, 4, 8
+F_IN_GAME, F_PENDING, F_ROLLED_BACK, F_REBOOT_NEEDED, F_OPS_OFF = 1, 2, 4, 8, 16
 
 STATUS = {
     0: "ok",
     1: "no such file or folder",
     2: "SD card read/write error",
-    3: "not allowed (outside the folders remote admin may touch)",
+    3: "not allowed (outside the folders remote admin may touch, or remote_admin is not on for this console)",
     4: "bad request",
     5: "the uploaded file did not arrive intact (size or hash mismatch); nothing was installed",
     6: "busy: a game is running on the console (use --force to restart anyway)",
@@ -147,15 +147,18 @@ def describe_flags(flags):
         out.append("restart needed to apply")
     if flags & F_ROLLED_BACK:
         out.append("last update was rolled back")
+    if flags & F_OPS_OFF:
+        out.append("remote admin off: info only")
     return ", ".join(out)
 
 
 def pick(conn, want):
     cons = conn.consoles()
     if not cons:
-        raise AdminError("no console has its admin link up. It needs this nxmesh build, `remote_admin = yes` "
-                         "in config/nxmesh/config.ini, and to be on (not asleep) and online.")
-    # A console that just restarted is listed twice for up to 10 s (its old link
+        raise AdminError("no console is connected. It needs this nxmesh build in internet mode with this server's "
+                         "server_key, and to be on (not asleep) and online. Files and updates also need "
+                         "`remote_admin = yes` in its config/nxmesh/config.ini.")
+    # A console that just restarted is listed twice for up to 90 s (its old link
     # has not timed out yet): keep the one heard from most recently.
     fresh = {}
     for c in sorted(cons, key=lambda c: c["last_ms"], reverse=True):

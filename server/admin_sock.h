@@ -29,7 +29,10 @@ void adm_sock_close(void);
 /* Fill pollfds for the socket and its connections; returns how many. */
 int adm_sock_pollfds(struct pollfd *fds);
 void adm_sock_handle(nxm_server *srv, const struct pollfd *fds, int n, uint64_t now_us);
-/* Retransmits and timeouts; call every ~20 ms. */
+/* Is any request waiting for a console's answer? Then adm_sock_tick needs
+ * its 20 ms cadence for retransmits, even with only admin links connected. */
+bool adm_sock_busy(void);
+/* Retransmits and timeouts; call every ~20 ms while adm_sock_busy(). */
 void adm_sock_tick(nxm_server *srv, uint64_t now_us);
 /* nxm_srv_cfg.adm_resp */
 void adm_sock_on_resp(void *user, uint32_t client_id, uint32_t req_id, uint8_t status, const uint8_t *data, size_t len);

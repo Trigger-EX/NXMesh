@@ -196,8 +196,12 @@ static void cb_log(void *user, const char *msg) {
 static void usage(void) {
     fprintf(stderr,
             "usage: nxmesh-agent --server HOST:PORT --server-key KEY --root DIR [--name NAME] [--version V]\n"
-            "                    [--drop PERMILLE] [--duration SEC] [--offline]\n"
-            "  --offline  do the boot check, then exit 0 (a start that never reaches the server)\n");
+            "                    [--drop PERMILLE] [--duration SEC] [--offline] [--no-remote-admin]\n"
+            "                    [--net-file PATH] [--keepalive MS] [--silent MS] [--retry-max MS]\n"
+            "  --offline          do the boot check, then exit 0 (a start that never reaches the server)\n"
+            "  --no-remote-admin  like remote_admin = no: the link is up, only INFO is answered\n"
+            "  --net-file PATH    the network is up only while PATH exists (pause / resume)\n"
+            "  --keepalive, --silent, --retry-max  shorten the link's timers for tests\n");
 }
 
 int main(int argc, char **argv) {
@@ -208,6 +212,8 @@ int main(int argc, char **argv) {
     strcpy(cfg.version, "test");
     double duration = 0;
     bool offline = false;
+    const char *net_file = NULL;
+    cfg.allow_ops = true;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--server") && i + 1 < argc) server = argv[++i];
         else if (!strcmp(argv[i], "--server-key") && i + 1 < argc) key = argv[++i];
@@ -217,6 +223,11 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--drop") && i + 1 < argc) g_drop_permille = (unsigned)atoi(argv[++i]);
         else if (!strcmp(argv[i], "--duration") && i + 1 < argc) duration = atof(argv[++i]);
         else if (!strcmp(argv[i], "--offline")) offline = true;
+        else if (!strcmp(argv[i], "--no-remote-admin")) cfg.allow_ops = false;
+        else if (!strcmp(argv[i], "--net-file") && i + 1 < argc) net_file = argv[++i];
+        else if (!strcmp(argv[i], "--keepalive") && i + 1 < argc) cfg.keepalive_us = (uint64_t)atoi(argv[++i]) * 1000ull;
+        else if (!strcmp(argv[i], "--silent") && i + 1 < argc) cfg.silent_us = (uint64_t)atoi(argv[++i]) * 1000ull;
+        else if (!strcmp(argv[i], "--retry-max") && i + 1 < argc) cfg.retry_max_us = (uint64_t)atoi(argv[++i]) * 1000ull;
         else { usage(); return 2; }
     }
     if (!server || !key) { usage(); return 2; }
@@ -258,19 +269,30 @@ int main(int argc, char **argv) {
     cfg.seed = now_us();
     nxm_admin_init(&adm, &cfg, &cb);
     uint64_t start = now_us();
-    nxm_admin_start(&adm, srv, start);
+    bool net_up = !net_file || access(net_file, F_OK) == 0;
+    if (net_up) nxm_admin_start(&adm, srv, start);
+    else nxm_admin_pause(&adm, start);
     uint8_t buf[NXM_NS_MAX_WIRE + 64];
     for (;;) {
         struct pollfd pfd = {g_fd, POLLIN, 0};
-        int rc = poll(&pfd, 1, 20);
+        /* sleep until the link's next timer, like the sysmodule; the net file
+         * is checked at least every 100 ms */
+        uint64_t wait = nxm_admin_next_us(&adm, now_us(), net_file ? 100000ull : 1000000ull);
+        int rc = poll(&pfd, 1, (int)((wait + 999) / 1000));
         uint64_t now = now_us();
+        if (net_file) {
+            bool up = access(net_file, F_OK) == 0;
+            if (up && !net_up) nxm_admin_start(&adm, srv, now);
+            else if (!up && net_up) nxm_admin_pause(&adm, now);
+            net_up = up;
+        }
         if (rc > 0 && (pfd.revents & POLLIN)) {
             for (;;) {
                 struct sockaddr_in from;
                 socklen_t fl = sizeof(from);
                 ssize_t len = recvfrom(g_fd, buf, sizeof(buf), MSG_DONTWAIT, (struct sockaddr *)&from, &fl);
                 if (len < 0) break;
-                if (drop()) continue;
+                if (drop() || !net_up) continue;
                 nxm_addr a = {ntohl(from.sin_addr.s_addr), ntohs(from.sin_port)};
                 nxm_admin_on_packet(&adm, a, buf, (size_t)len, now);
             }
