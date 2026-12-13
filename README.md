@@ -137,6 +137,70 @@ Atmosphère does not require a firmware update.
 
 Without a config file, or with `mode = lan`, it behaves like stock ldn_mitm.
 
+## Remote admin: logs and updates without touching the console
+
+For a console that is somewhere else (a friend testing at home), the server
+operator can pull logs and push a new nxmesh build through the server. The
+person with the console only has to keep it on and online.
+
+**On the console** (set this up once, before handing it over), add to
+`config/nxmesh/config.ini`:
+
+```ini
+remote_admin = yes
+name = alex          ; how it shows up for you
+log = yes            ; if you want sdmc:/nxmesh.log to collect data
+```
+
+Also set **System Settings > Sleep Mode > Auto-Sleep** to *Never* while it is
+docked: a sleeping Switch is offline. Off unless `remote_admin = yes`: nobody
+can read or change anything on a console that has not opted in.
+
+**On the server** (as the user it runs as, e.g. over SSH):
+
+```bash
+tools/nxmesh-admin list                    # consoles online right now
+tools/nxmesh-admin logs                    # nxmesh logs + newest crash reports -> logs/NAME-DATE/
+tools/nxmesh-admin logs --delete           # ...and clear them on the console after a verified download
+tools/nxmesh-admin ls atmosphere/crash_reports
+tools/nxmesh-admin get nxmesh-stats.txt
+tools/nxmesh-admin info                    # version, uptime, update state
+tools/nxmesh-admin update nxmesh-sd.zip --reboot
+tools/nxmesh-admin rollback --reboot       # back to the build before the last update
+tools/nxmesh-admin reboot                  # refuses while a game is running; --force
+```
+
+With one console online it is picked automatically, otherwise add `-c NAME`.
+The tool talks to the server through `admin.sock` next to the server binary
+(`--admin-socket` changes it); the socket is only usable by the server's own
+user and root.
+
+How it works:
+
+- The console keeps a second, tiny session with the server from boot (a
+  hello every 2 s), separate from game traffic and encrypted and
+  authenticated like everything else: it only accepts your server's key.
+  It connects outward, so the friend's router needs nothing.
+- Transfers are 1 KB chunks over that session, resent until answered, and
+  checked end to end with BLAKE2s-256: a download is compared with the
+  console's own hash of the file, an upload is installed only if every
+  file's size and hash match what you sent.
+- Reads are limited to nxmesh's logs at the card's root, crash reports and
+  nxmesh's own folders; writes to nxmesh's own files
+  (`atmosphere/contents/4200000000000010/`, `switch/ldnmitm_config/`,
+  `switch/.overlays/ldnmitm_config.ovl`, `config/nxmesh/`). The rest of the
+  card (keys, NAND backups, saves, other homebrew) is out of reach.
+- An update is written to `config/nxmesh/update/stage/`, verified, then
+  swapped in with a journal; the replaced files go to
+  `config/nxmesh/update/backup/`. A power cut half-way is undone at the next
+  boot. The new build must reach the server on its first start. If the
+  console starts again before that (it crashed and someone restarted it), or
+  15 minutes pass without contact, the previous files are put back and the
+  console restarts into them.
+- Restarts go back into Atmosphère: on an unpatched (Erista) console through
+  `atmosphere/reboot_payload.bin`, like the HOME menu's Restart; without
+  that file the console refuses to restart remotely.
+
 ## Building the sysmodule
 
 Needs devkitA64 with libnx.
@@ -163,7 +227,9 @@ make test
 
 Runs the encryption engine tests, the simulator tests (NAT types, loss,
 reordering, server restarts, fuzzed packets, eavesdropping, impersonation and
-replay) and an end-to-end test with real UDP sockets on loopback.
+replay), an end-to-end test with real UDP sockets on loopback, and the remote
+admin test (`tests/admin_test.py`: transfers over a lossy link, path rules,
+corrupted uploads, update, restart, manual and automatic rollback).
 
 `make test-wg-interop` (needs root and `wireguard-go`) checks the encryption
 engine against the official WireGuard implementation, in both roles.

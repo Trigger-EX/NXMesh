@@ -32,6 +32,7 @@ extern "C" {
 }
 
 #include "ldnmitm_service.hpp"
+#include "nxmesh_admin.hpp"
 #include "bsd_mitm_service.hpp"
 #include "bsd_trace.hpp"
 #include "ldn_trace.hpp"
@@ -266,6 +267,8 @@ namespace ams {
             SetLogging(1);
         }
         R_ABORT_UNLESS(log::Initialize());
+        /* before anything that a bad update could crash */
+        mitm::ldn::admin::BootCheck();
         LogFormat("main: nxmesh %s, mode %s", GITDESCVER, mitm::ldn::NxMeshConfig::ObserveEnabled() ? "observe" : (mitm::ldn::NxMeshConfig::InternetEnabled() ? "internet" : "lan"));
         mitm::ldn::trace::Start();
 
@@ -279,6 +282,7 @@ namespace ams {
          * mode when trace = yes; the socket part stays empty without bsd:u. */
         mitm::bsd::trace::Start();
         LogFormat("registered");
+        mitm::ldn::admin::Start();
 
         R_ABORT_UNLESS(os::CreateThread(
             &mitm::g_thread,

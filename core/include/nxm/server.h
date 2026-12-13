@@ -25,6 +25,9 @@ extern "C" {
 
 typedef void (*nxm_srv_send_fn)(void *user, nxm_addr to, const uint8_t *data, size_t len);
 typedef void (*nxm_srv_log_fn)(void *user, const char *msg);
+/* A console answered an admin request (nxm_server_adm_request). */
+typedef void (*nxm_srv_adm_fn)(void *user, uint32_t client_id, uint32_t req_id, uint8_t status, const uint8_t *data,
+                               size_t len);
 
 typedef struct {
     bool used;
@@ -50,6 +53,12 @@ typedef struct {
     uint8_t closed_reason;
     uint32_t closed_key;
     uint64_t last_push_us;
+    /* remote admin link (nxm/admin.h): a console's second session, not a player */
+    bool adm;
+    uint8_t adm_flags;
+    uint32_t adm_uptime_s;
+    char adm_name[32];
+    char adm_version[32];
 } nxm_srv_client;
 
 typedef struct {
@@ -70,6 +79,7 @@ typedef struct {
     uint64_t seed;           /* for room keys and ids (not secrets) */
     nxm_srv_send_fn send;
     nxm_srv_log_fn log;
+    nxm_srv_adm_fn adm_resp; /* may be NULL */
     void (*random)(void *user, uint8_t *out, size_t len); /* CSPRNG */
     void (*tai64n)(void *user, uint8_t out[12]);           /* wall clock */
     void *user;
@@ -78,6 +88,7 @@ typedef struct {
 typedef struct nxm_server {
     nxm_srv_send_fn send;
     nxm_srv_log_fn log;
+    nxm_srv_adm_fn adm_resp;
     void (*random)(void *user, uint8_t *out, size_t len);
     void (*tai64n)(void *user, uint8_t out[12]);
     void *user;
@@ -99,6 +110,14 @@ const uint8_t *nxm_server_pubkey(const nxm_server *s);
 void nxm_server_on_packet(nxm_server *s, nxm_addr from, const uint8_t *data, size_t len, uint64_t now_us);
 /* Call at least every ~50 ms. */
 void nxm_server_tick(nxm_server *s, uint64_t now_us);
+
+/* Send a remote admin request (op + arguments, see nxm/admin.h) to a console
+ * that has its admin link up. The caller retransmits until the answer comes
+ * back through cfg.adm_resp. Returns 0 when sent, -1 if there is no such
+ * console. */
+int nxm_server_adm_request(nxm_server *s, uint32_t client_id, uint32_t req_id, const uint8_t *body, size_t len);
+/* The admin console with this id, or NULL. */
+const nxm_srv_client *nxm_server_adm_client(const nxm_server *s, uint32_t client_id);
 
 #ifdef __cplusplus
 }

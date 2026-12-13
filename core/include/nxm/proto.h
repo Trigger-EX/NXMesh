@@ -59,6 +59,10 @@ enum nxm_type {
     NXM_T_ERR = 14,
     NXM_T_RELAY = 15,
     NXM_T_KEYS = 16, /* the room members' public keys, alongside STATE */
+    /* console <-> server remote admin link (nxm/admin.h) */
+    NXM_T_ADM_HELLO = 20,
+    NXM_T_ADM_REQ = 21,
+    NXM_T_ADM_RESP = 22,
     /* peer <-> peer (directly, or wrapped in RELAY) */
     NXM_T_PUNCH = 32,
     NXM_T_DATA = 33,

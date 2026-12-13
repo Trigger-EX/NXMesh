@@ -31,6 +31,12 @@ int main(void) {
     CHECK(!c.observe && c.internet);
     parse(&c, "server=a:99999\nredundancy=9\nlobby=0123456789012345678901234567890123456789\nnonsense\n=\nmode");
     CHECK(c.node.server_port == NXM_DEFAULT_PORT && c.node.redundancy == NXM_REDUNDANCY_AUTO && strlen(c.node.lobby) == NXM_LOBBY_SIZE - 1);
+    parse(&c, "");
+    CHECK(!c.remote_admin && !strcmp(c.name, "switch")); /* remote admin is opt-in */
+    parse(&c, "remote_admin = yes\nname = Alex's Switch\n");
+    CHECK(c.remote_admin && !strcmp(c.name, "Alex's Switch"));
+    parse(&c, "remote_admin = no\nname = 0123456789012345678901234567890123456789\n");
+    CHECK(!c.remote_admin && strlen(c.name) == sizeof(c.name) - 1);
     char big[4096];
     memset(big, 'x', sizeof(big));
     nxm_config_defaults(&c);

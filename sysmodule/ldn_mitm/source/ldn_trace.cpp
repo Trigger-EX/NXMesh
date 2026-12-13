@@ -39,7 +39,12 @@ namespace ams::mitm::ldn::trace {
         void Append(const char *buf, size_t len) {
             fs::FileHandle f;
             if (R_FAILED(fs::OpenFile(std::addressof(f), LogPath, fs::OpenMode_Write | fs::OpenMode_AllowAppend))) {
-                return;
+                /* deleted under us (nxmesh-admin logs --delete): start a new one */
+                if (R_FAILED(fs::CreateFile(LogPath, 0)) ||
+                    R_FAILED(fs::OpenFile(std::addressof(f), LogPath, fs::OpenMode_Write | fs::OpenMode_AllowAppend))) {
+                    return;
+                }
+                g_offset = 0;
             }
             if (R_SUCCEEDED(fs::WriteFile(f, g_offset, buf, len, fs::WriteOption::Flush))) {
                 g_offset += len;

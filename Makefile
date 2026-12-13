@@ -15,13 +15,17 @@ CORE    := core/src/client.c core/src/server.c $(SEC)
 NODE    := node/nxm_node.c node/nxm_config.c
 HEADERS := $(wildcard core/include/nxm/*.h node/*.h tests/*.h core/crypto/*.h core/crypto/refc/*.h)
 
-all: $(BUILD)/nxmesh-server $(BUILD)/nxmesh-peer
+all: $(BUILD)/nxmesh-server $(BUILD)/nxmesh-peer $(BUILD)/nxmesh-agent
 
 $(BUILD):
 	@mkdir -p $(BUILD)
 
-$(BUILD)/nxmesh-server: server/main.c core/src/server.c $(SEC) $(HEADERS) | $(BUILD)
-	$(CC) $(CFLAGS) $(WARN) $(INC) -o $@ server/main.c core/src/server.c $(SEC)
+$(BUILD)/nxmesh-server: server/main.c server/admin_sock.c server/admin_sock.h core/src/server.c $(SEC) $(HEADERS) | $(BUILD)
+	$(CC) $(CFLAGS) $(WARN) $(INC) -o $@ server/main.c server/admin_sock.c core/src/server.c $(SEC)
+
+# a stand-in for a console's remote admin link, for the tests
+$(BUILD)/nxmesh-agent: tools/nxmesh-agent.c core/src/admin.c $(SEC) $(HEADERS) | $(BUILD)
+	$(CC) $(CFLAGS) $(WARN) $(SAN) $(INC) -o $@ tools/nxmesh-agent.c core/src/admin.c $(SEC)
 
 $(BUILD)/nxmesh-peer: tools/nxmesh-peer.c $(CORE) $(NODE) $(HEADERS) | $(BUILD)
 	$(CC) $(CFLAGS) $(WARN) $(INC) -o $@ tools/nxmesh-peer.c core/src/client.c $(SEC) $(NODE) -lpthread
@@ -54,9 +58,12 @@ test-e2e: all
 test-nxdbg:
 	python3 tests/nxdbg_test.py
 
-test: test-sim test-e2e test-nxdbg
+test-admin: all
+	python3 tests/admin_test.py
+
+test: test-sim test-e2e test-nxdbg test-admin
 
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all test test-sim test-e2e test-nxdbg test-wg-interop clean
+.PHONY: all test test-sim test-e2e test-nxdbg test-admin test-wg-interop clean
