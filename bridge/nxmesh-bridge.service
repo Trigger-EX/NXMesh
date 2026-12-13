@@ -9,12 +9,14 @@ StartLimitIntervalSec=0
 
 [Service]
 EnvironmentFile=/etc/nxmesh/bridge.conf
+# no keys yet (first boot before they are copied): wait without touching the adapter
+ExecStartPre=/bin/sh -c 'test -s "$KEYS" || { echo "waiting for $KEYS"; exit 1; }'
 # reload the Wi-Fi driver in two-station mode and firewall the ldn* interfaces
 ExecStartPre=/opt/nxmesh-bridge/ldn-mode.sh
 ExecStart=/opt/nxmesh-bridge/nxmesh-bridge --server ${SERVER} --lobby ${LOBBY} --keys ${KEYS} \
           --max-stations ${MAX_STATIONS} --helper "${PYTHON} /opt/nxmesh-bridge/ldn_air.py"
 Restart=always
-RestartSec=5
+RestartSec=10
 
 [Install]
 WantedBy=multi-user.target

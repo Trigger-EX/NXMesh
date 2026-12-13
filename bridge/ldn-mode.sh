@@ -7,10 +7,17 @@
 set -e
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 1; }
 
-modprobe -r rtw_8812au rtw_8812a rtw_88xxa rtw_usb rtw_core 2>/dev/null || true
-modprobe rtw_core dual_sta=1 sw_crypto=1
-modprobe rtw_8812au
-sleep 2
+# reload only when the driver isn't already in two-station mode: every reload
+# makes the kernel re-apply Wi-Fi regulatory rules, which can knock the Pi's
+# own Wi-Fi off its network
+if [ "$(cat /sys/module/rtw_core/parameters/dual_sta 2>/dev/null)" != Y ] ||
+   [ "$(cat /sys/module/rtw_core/parameters/sw_crypto 2>/dev/null)" != Y ] ||
+   [ ! -d /sys/module/rtw_8812au ]; then
+    modprobe -r rtw_8812au rtw_8812a rtw_88xxa rtw_usb rtw_core 2>/dev/null || true
+    modprobe rtw_core dual_sta=1 sw_crypto=1
+    modprobe rtw_8812au
+    sleep 2
+fi
 
 phy=
 for p in /sys/class/ieee80211/*; do
