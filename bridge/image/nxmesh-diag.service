@@ -1,0 +1,8 @@
+[Unit]
+Description=nxmesh: write the bridge's status to the boot partition (nxmesh/status.txt)
+After=nxmesh-import.service
+
+[Service]
+Type=oneshot
+Nice=10
+ExecStart=/opt/nxmesh-bridge/nxmesh-diag.sh

@@ -1,0 +1,9 @@
+[Unit]
+Description=nxmesh: refresh nxmesh/status.txt on the boot partition
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=10min
+
+[Install]
+WantedBy=timers.target
