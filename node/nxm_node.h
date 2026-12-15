@@ -91,6 +91,10 @@ int nxm_node_scan(nxm_node *n, const uint8_t filter[NXM_SCANFILTER_SIZE], uint8_
 int nxm_node_create(nxm_node *n, const uint8_t netinfo[NXM_NETINFO_SIZE]);
 int nxm_node_update(nxm_node *n, uint8_t policy, bool has_adv, const uint8_t *adv, uint16_t adv_len);
 int nxm_node_join(nxm_node *n, const uint8_t session_id[NXM_SESSION_ID_SIZE], uint16_t lcv, const char *username);
+/* As above, passing the game's LDN passphrase along (a bridged room's host
+ * needs it to bring us onto a real console's network). */
+int nxm_node_join_ex(nxm_node *n, const uint8_t session_id[NXM_SESSION_ID_SIZE], uint16_t lcv, const char *username,
+                     const uint8_t *pass, size_t pass_len);
 void nxm_node_leave(nxm_node *n);
 
 /* Snapshot of the room; false when not in one. */
@@ -106,6 +110,11 @@ bool nxm_node_nat_out(nxm_node *n, uint32_t *ip, uint16_t *port);
 bool nxm_node_nat_in(nxm_node *n, uint32_t *ip, uint16_t *port);
 /* Is this the address the game was told is its own? (bind() must not see it.) */
 bool nxm_node_is_own_vip(nxm_node *n, uint32_t ip);
+/* Is ip one of the room's addresses (the virtual LAN, or a bridged room's
+ * real network)? */
+bool nxm_node_ip_is_virtual(nxm_node *n, uint32_t ip);
+/* Our address in the room and its netmask; false when not in one. */
+bool nxm_node_my_ip(nxm_node *n, uint32_t *ip, uint32_t *mask);
 
 #ifdef __cplusplus
 }

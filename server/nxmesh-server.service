@@ -2,7 +2,9 @@
 #   sudo cp server/nxmesh-server.service /etc/systemd/system/
 #   sudo systemctl daemon-reload
 #   sudo systemctl enable --now nxmesh-server
-# Logs: journalctl -u nxmesh-server -f
+# Logs: journalctl -u nxmesh-server -f   (each device that connects gets a
+# "client ... connected from ..." line; `systemctl status nxmesh-server` shows
+# the latest ones and a Status: line with how many are online)
 [Unit]
 Description=nxmesh room server (Switch local wireless over the internet)
 After=network-online.target
@@ -14,6 +16,8 @@ WorkingDirectory=/home/pi/nxmesh
 ExecStart=/home/pi/nxmesh/build/nxmesh-server --port 11453 --verbose
 Restart=always
 RestartSec=2
+# lets the server report its client count as the Status: line
+NotifyAccess=main
 
 [Install]
 WantedBy=multi-user.target

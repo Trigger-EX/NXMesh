@@ -432,15 +432,21 @@ namespace ams::mitm::ldn {
         return 0;
     }
 
-    Result WanDiscovery::connect(const NetworkInfo *networkInfo, UserConfig *userConfig, u16 localCommunicationVersion) {
+    Result WanDiscovery::connect(const NetworkInfo *networkInfo, UserConfig *userConfig, u16 localCommunicationVersion, const SecurityConfig *securityConfig) {
         if (this->getState() != CommState::Station) {
             return ResultInvalidState;
         }
         char name[UserNameBytesMax + 1] = {};
         std::strncpy(name, userConfig->userName, UserNameBytesMax);
 
-        const int rc = nxm_node_join(std::addressof(g_node), reinterpret_cast<const u8 *>(std::addressof(networkInfo->networkId.sessionId)),
-                                     localCommunicationVersion, name);
+        /* The passphrase goes along so that, in a room bridged to a real
+         * console, the bridge can join that console's network for us. */
+        size_t pass_len = 0;
+        if (securityConfig != nullptr) {
+            pass_len = std::min<size_t>(securityConfig->passphraseSize, std::min<size_t>(PassphraseLengthMax, NXM_PASSPHRASE_MAX));
+        }
+        const int rc = nxm_node_join_ex(std::addressof(g_node), reinterpret_cast<const u8 *>(std::addressof(networkInfo->networkId.sessionId)),
+                                        localCommunicationVersion, name, pass_len ? securityConfig->passphrase : nullptr, pass_len);
         if (rc != NXM_OK) {
             LogFormat("nxmesh: join failed (%d)", rc);
             switch (rc) {
@@ -503,12 +509,12 @@ namespace ams::mitm::ldn {
     }
 
     Result WanDiscovery::getIpv4Address(u32 *address, u32 *netmask) {
-        int slot = 0;
-        if (!m_initialized || !nxm_node_room(std::addressof(g_node), nullptr, std::addressof(slot))) {
-            slot = 0;
+        /* the room's address for us: the virtual LAN, or in a bridged room
+         * the address the real console gave us */
+        if (!m_initialized || !nxm_node_my_ip(std::addressof(g_node), address, netmask)) {
+            *address = nxm_slot_ip(0);
+            *netmask = NXM_VNET_MASK;
         }
-        *address = nxm_slot_ip(slot);
-        *netmask = NXM_VNET_MASK;
         return 0;
     }
 

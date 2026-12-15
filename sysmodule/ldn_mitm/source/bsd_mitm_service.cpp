@@ -237,7 +237,12 @@ namespace ams::mitm::bsd {
         struct sockaddr_in sa;
         /* The console does not really own its virtual address, so a bind to it
          * (or to the virtual broadcast address) becomes a wildcard bind. */
-        if (!(ldn::NodeRef() && ReadAddress(std::addressof(sa), addr.GetPointer(), addr.GetSize()) && nxm_ip_is_virtual(ntohl(sa.sin_addr.s_addr)))) {
+        bool ours = false;
+        {
+            ldn::NodeRef node;
+            ours = node && ReadAddress(std::addressof(sa), addr.GetPointer(), addr.GetSize()) && nxm_node_ip_is_virtual(node.get(), ntohl(sa.sin_addr.s_addr));
+        }
+        if (!ours) {
             TracePass(13, fd, 0, 0, addr.GetPointer(), addr.GetSize());
             R_THROW(sm::mitm::ResultShouldForwardToSession());
         }

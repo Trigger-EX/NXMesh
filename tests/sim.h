@@ -57,6 +57,14 @@ typedef struct sim_node {
     int n_closed, last_close_reason, n_updated;
     sim_rx rx[SIM_MAX_RX];
     int n_rx;
+    /* join asks seen as a bridged-room host */
+    int n_asks;
+    uint32_t ask_id;
+    int ask_slot;
+    char ask_name[NXM_USERNAME_SIZE];
+    uint16_t ask_lcv;
+    uint8_t ask_pass[NXM_PASSPHRASE_MAX];
+    size_t ask_pass_len;
 } sim_node;
 
 typedef struct {

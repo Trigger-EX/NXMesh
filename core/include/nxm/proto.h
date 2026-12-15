@@ -29,6 +29,9 @@ extern "C" {
 #define NXM_USERNAME_SIZE 33
 #define NXM_LOBBY_SIZE 32
 #define NXM_SESSION_ID_SIZE 16
+/* nn::ldn::SecurityConfig passphrase. The game picks it; the radio's keys are
+ * derived from it, so a bridge to a real console needs the joiner's. */
+#define NXM_PASSPHRASE_MAX 64
 
 /* Largest game datagram we carry, and the largest datagram we ever build. */
 #define NXM_MAX_PAYLOAD 1472
@@ -57,6 +60,9 @@ enum nxm_type {
     NXM_T_STATE_ACK = 13,
     NXM_T_ERR = 14,
     NXM_T_RELAY = 15,
+    /* bridged rooms: the server asks the host before it admits a joiner */
+    NXM_T_JOIN_ASK = 16,    /* server -> host */
+    NXM_T_JOIN_ANSWER = 17, /* host -> server */
     /* peer <-> peer (directly, or wrapped in RELAY) */
     NXM_T_PUNCH = 32,
     NXM_T_DATA = 33,
@@ -89,6 +95,11 @@ enum nxm_close_reason {
 };
 
 #define NXM_STATE_F_CLOSED 0x01
+/* CREATE flags (an optional byte after the NetworkInfo; older servers ignore
+ * it). A bridged room stands in for a real console's local network: the host
+ * is an air bridge, which must admit every joiner over the radio first, and
+ * node addresses are the ones that network really uses. */
+#define NXM_CREATE_F_BRIDGED 0x01
 #define NXM_PUNCH_F_REPLY 0x01
 #define NXM_PUNCH_F_RELAYED 0x02
 #define NXM_FRAME_F_BROADCAST 0x01

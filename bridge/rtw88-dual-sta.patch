@@ -1,0 +1,101 @@
+diff --git a/mac80211.c b/mac80211.c
+index 07ec50d..9f7912c 100644
+--- a/mac80211.c
++++ b/mac80211.c
+@@ -600,6 +600,10 @@ static int rtw_ops_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
+ 	u8 hw_key_idx;
+ 	int ret = 0;
+ 
++	/* mac80211 falls back to software encryption */
++	if (rtw_sw_crypto)
++		return -EOPNOTSUPP;
++
+ 	switch (key->cipher) {
+ 	case WLAN_CIPHER_SUITE_WEP40:
+ 		hw_key_type = RTW_CAM_WEP40;
+diff --git a/main.c b/main.c
+index da9667f..38331bb 100644
+--- a/main.c
++++ b/main.c
+@@ -22,6 +22,8 @@
+ #include "led.h"
+ 
+ bool rtw_disable_lps_deep_mode;
++bool rtw_sw_crypto;
++bool rtw_dual_sta;
+ EXPORT_SYMBOL(rtw_disable_lps_deep_mode);
+ bool rtw_bf_support = true;
+ unsigned int rtw_debug_mask;
+@@ -36,10 +38,14 @@ EXPORT_SYMBOL(rtw_debug_mask);
+ bool rtw_edcca_enabled = true;
+ 
+ module_param_named(disable_lps_deep, rtw_disable_lps_deep_mode, bool, 0644);
++module_param_named(sw_crypto, rtw_sw_crypto, bool, 0444);
++module_param_named(dual_sta, rtw_dual_sta, bool, 0444);
+ module_param_named(support_bf, rtw_bf_support, bool, 0644);
+ module_param_named(debug_mask, rtw_debug_mask, uint, 0644);
+ 
+ MODULE_PARM_DESC(disable_lps_deep, "Set Y to disable Deep PS");
++MODULE_PARM_DESC(sw_crypto, "Set Y to leave all encryption to mac80211 (needed by dual_sta)");
++MODULE_PARM_DESC(dual_sta, "Set Y to allow two station interfaces on one channel (experimental)");
+ MODULE_PARM_DESC(support_bf, "Set Y to enable beamformee support");
+ MODULE_PARM_DESC(debug_mask, "Debugging mask");
+ 
+@@ -126,6 +132,26 @@ static const struct ieee80211_iface_combination rtw_iface_combs[] = {
+ 	}
+ };
+ 
++/* Two stations on hardware ports 0 and 1 (MACID/BSSID and MACID1/BSSID1),
++ * both on the same channel. Hardware key lookup is by peer address, so two
++ * stations associated to the same AP need software crypto (sw_crypto=Y).
++ */
++static const struct ieee80211_iface_limit rtw_dual_sta_limits[] = {
++	{
++		.max = 2,
++		.types = BIT(NL80211_IFTYPE_STATION),
++	},
++};
++
++static const struct ieee80211_iface_combination rtw_dual_sta_combs[] = {
++	{
++		.limits = rtw_dual_sta_limits,
++		.n_limits = ARRAY_SIZE(rtw_dual_sta_limits),
++		.max_interfaces = 2,
++		.num_different_channels = 1,
++	}
++};
++
+ u16 rtw_desc_to_bitrate(u8 desc_rate)
+ {
+ 	struct ieee80211_rate rate;
+@@ -2418,8 +2444,15 @@ int rtw_register_hw(struct rtw_dev *rtwdev, struct ieee80211_hw *hw)
+ 	hw->wiphy->max_scan_ssids = RTW_SCAN_MAX_SSIDS;
+ 	hw->wiphy->max_scan_ie_len = rtw_get_max_scan_ie_len(rtwdev);
+ 
+-	hw->wiphy->iface_combinations = rtw_iface_combs;
+-	hw->wiphy->n_iface_combinations = ARRAY_SIZE(rtw_iface_combs);
++	if (rtw_dual_sta) {
++		if (!rtw_sw_crypto)
++			rtw_warn(rtwdev, "dual_sta without sw_crypto: the second station will fail to decrypt\n");
++		hw->wiphy->iface_combinations = rtw_dual_sta_combs;
++		hw->wiphy->n_iface_combinations = ARRAY_SIZE(rtw_dual_sta_combs);
++	} else {
++		hw->wiphy->iface_combinations = rtw_iface_combs;
++		hw->wiphy->n_iface_combinations = ARRAY_SIZE(rtw_iface_combs);
++	}
+ 
+ 	wiphy_ext_feature_set(hw->wiphy, NL80211_EXT_FEATURE_CAN_REPLACE_PTK0);
+ 	wiphy_ext_feature_set(hw->wiphy, NL80211_EXT_FEATURE_SCAN_RANDOM_SN);
+diff --git a/main.h b/main.h
+index 1f18827..708df12 100644
+--- a/main.h
++++ b/main.h
+@@ -189,6 +189,8 @@ static inline void fsleep(unsigned long usecs)
+ 
+ extern bool rtw_bf_support;
+ extern bool rtw_disable_lps_deep_mode;
++extern bool rtw_sw_crypto;
++extern bool rtw_dual_sta;
+ extern unsigned int rtw_debug_mask;
+ extern bool rtw_edcca_enabled;
+ extern const struct ieee80211_ops rtw_ops;

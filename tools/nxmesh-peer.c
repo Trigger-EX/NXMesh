@@ -48,6 +48,7 @@ static void usage(void) {
             "  --drop PERMILLE     drop this share of tunnel packets (testing)\n"
             "  --players N         host: wait for this many nodes before starting (default 2)\n"
             "  --game-port N       UDP port of the fake game on every node (default 30000; SSBU uses 12345)\n"
+            "  --pass TEXT         join: hand this passphrase to the room's host (bridged rooms)\n"
             "  --quiet             only print the final JSON summary\n");
 }
 
@@ -60,6 +61,8 @@ int main(int argc, char **argv) {
     strcpy(cfg.lobby, "public");
     const char *mode = NULL, *name = "peer";
     int duration = 10, players = 2;
+    uint8_t pass[NXM_PASSPHRASE_MAX];
+    size_t pass_len = 0;
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
         const char *v = i + 1 < argc ? argv[i + 1] : NULL;
@@ -83,6 +86,13 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--drop") && v) { cfg.test_drop_permille = (uint16_t)atoi(v); i++; }
         else if (!strcmp(a, "--force-relay")) cfg.force_relay = true;
         else if (!strcmp(a, "--quiet")) g_quiet = true;
+        else if (!strcmp(a, "--pass") && v) {
+            /* a game's local wireless passphrase, as text (sent with its NUL) */
+            pass_len = strlen(v) + 1 < sizeof(pass) ? strlen(v) + 1 : sizeof(pass);
+            memcpy(pass, v, pass_len - 1);
+            pass[pass_len - 1] = 0;
+            i++;
+        }
         else { usage(); return 2; }
     }
     if (!mode || !cfg.server_host[0]) { usage(); return 2; }
@@ -125,7 +135,7 @@ int main(int argc, char **argv) {
             if (!count) nxm_sleep_ms(100);
         }
         if (!count) { fprintf(stderr, "no rooms found in lobby '%s'\n", cfg.lobby); return 1; }
-        rc = nxm_node_join(&g_node, rooms[0] + NXM_NI_SESSION_ID, 1, name);
+        rc = nxm_node_join_ex(&g_node, rooms[0] + NXM_NI_SESSION_ID, 1, name, pass_len ? pass : NULL, pass_len);
         if (rc) { fprintf(stderr, "join failed (status %d)\n", rc); return 1; }
     }
 
@@ -139,7 +149,10 @@ int main(int argc, char **argv) {
         fprintf(stderr, "room never reached %d players\n", players);
         return 1;
     }
-    if (!g_quiet) fprintf(stderr, "in room as node %d (10.13.0.%d), %d nodes\n", my_slot, my_slot + 1, ni[NXM_NI_NODE_COUNT]);
+    const uint32_t my_ip = nxm_ni_slot_ip(ni, my_slot);
+    if (!g_quiet)
+        fprintf(stderr, "in room as node %d (%u.%u.%u.%u), %d nodes\n", my_slot, my_ip >> 24, (my_ip >> 16) & 255,
+                (my_ip >> 8) & 255, my_ip & 255, ni[NXM_NI_NODE_COUNT]);
     nxm_sleep_ms(1500); /* let hole punching settle, as a game's lobby screen would */
 
     /* --- the "game": one UDP socket, 60 packets a second to every other node --- */
@@ -197,7 +210,7 @@ int main(int argc, char **argv) {
             uint32_t ip = ntohl(from.sin_addr.s_addr);
             uint16_t port = ntohs(from.sin_port);
             if (!nxm_node_nat_in(&g_node, &ip, &port)) { rx_foreign++; continue; }
-            int s = nxm_ip_slot(ip);
+            int s = nxm_ni_ip_slot(ni, ip);
             if (s < 0 || len != 100 || in[4] != s) { rx_foreign++; continue; }
             if (port != GAME_PORT) rx_bad_port++;
             uint32_t seq = nxm_get32(in);
@@ -209,7 +222,7 @@ int main(int argc, char **argv) {
     }
 
     if (!snapped) nxm_node_stats(&g_node, &st);
-    printf("{\"slot\": %d, \"sent\": %u, \"foreign\": %u, \"bad_port\": %u, \"oversize\": %llu, \"peers\": [", my_slot, tx_seq,
+    printf("{\"slot\": %d, \"ip\": \"%u.%u.%u.%u\", \"sent\": %u, \"foreign\": %u, \"bad_port\": %u, \"oversize\": %llu, \"peers\": [", my_slot, my_ip >> 24, (my_ip >> 16) & 255, (my_ip >> 8) & 255, my_ip & 255, tx_seq,
            rx_foreign, rx_bad_port, (unsigned long long)g_node.dropped_oversize);
     bool first = true;
     for (int s = 0; s < NXM_MAX_NODES; s++) {

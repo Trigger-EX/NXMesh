@@ -43,7 +43,7 @@ static void make_filter(uint8_t *f, uint64_t lcid, uint32_t flags) {
 /* Run a request to completion; returns its status. */
 static int wait_req(sim *s, sim_node *n, uint32_t *value) {
     uint8_t st = 0xFF;
-    for (int i = 0; i < 400; i++) {
+    for (int i = 0; i < 1000; i++) {
         if (nxm_client_req_done(&n->cli, &st, value)) return st;
         sim_run(s, 10 * MS);
     }
@@ -548,7 +548,7 @@ static void t_fuzz(void) {
     nxm_server_init(s.srv, 1, (nxm_srv_send_fn)cap_send, NULL, NULL);
     nxm_client_cfg cfg = h->cli.cfg;
     static nxm_client tmp;
-    nxm_client_cbs tcb = {NULL, cap_send, fuzz_deliver, NULL};
+    nxm_client_cbs tcb = {NULL, cap_send, fuzz_deliver, NULL, NULL};
     nxm_client_init(&tmp, &cfg, &tcb);
     nxm_client_start(&tmp, now);
     for (int i = 0; i < g_ncap && i < 8; i++) nxm_server_on_packet(s.srv, h->priv, g_cap[i], g_cap_len[i], now);
@@ -573,6 +573,215 @@ static void t_fuzz(void) {
     sim_free(&s);
 }
 
+#define AIR_IP(x) (0xA9FE5500u | (x)) /* 169.254.85.x, as a real console hands out */
+
+static int start_join_pass(sim *s, sim_node *n, uint64_t lcid, const char *name, const char *pass) {
+    if (do_scan(s, n, lcid) < 1) return -100;
+    const uint8_t *ni = nxm_client_scan_item(&n->cli, 0);
+    return nxm_client_join_ex(&n->cli, ni + NXM_NI_SESSION_ID, 9, name, (const uint8_t *)pass, pass ? strlen(pass) + 1 : 0,
+                              s->now_us);
+}
+
+static void t_bridged(void) {
+    printf("bridged rooms (air bridge to a real console)\n");
+    sim s;
+    sim_init(&s, 77);
+    sim_node *h = sim_add_client(&s, SIM_NAT_CONE, 1, "air", NXM_REDUNDANCY_AUTO);
+    sim_node *a = sim_add_client(&s, SIM_NAT_CONE, 2, "air", NXM_REDUNDANCY_AUTO);
+    sim_node *b = sim_add_client(&s, SIM_NAT_CONE, 3, "air", NXM_REDUNDANCY_AUTO);
+    sim_node *c = sim_add_client(&s, SIM_NAT_NONE, 4, "air", NXM_REDUNDANCY_AUTO);
+    wait_online(&s);
+
+    uint8_t ni[NXM_NETINFO_SIZE];
+    make_netinfo(ni, LCID_SMASH, 1, "Big ED", 8, 0xB1D9E);
+    CHECK(nxm_client_create_ex(&h->cli, ni, NXM_CREATE_F_BRIDGED, s.now_us) == NXM_OK, "start bridged create");
+    CHECK(wait_req(&s, h, NULL) == NXM_E_BAD_REQUEST, "bridged room without a host address is refused");
+    nxm_put32(ni + NXM_NI_NODES + NXM_NODE_IP, AIR_IP(1));
+    static const uint8_t console_mac[6] = {0x7c, 0xbb, 0x8a, 0x01, 0x02, 0x03};
+    static const uint8_t station_mac[6] = {0x02, 0x5e, 0x11, 0x22, 0x33, 0x44};
+    memcpy(ni + NXM_NI_NODES + NXM_NODE_MAC, console_mac, 6);
+    memcpy(ni + NXM_NI_BSSID, console_mac, 6);
+    CHECK(nxm_client_create_ex(&h->cli, ni, NXM_CREATE_F_BRIDGED, s.now_us) == NXM_OK, "start bridged create");
+    CHECK(wait_req(&s, h, NULL) == NXM_OK, "bridged room created");
+    sim_run(&s, 100 * MS);
+    CHECK(nxm_ni_slot_ip(h->cli.netinfo, 0) == AIR_IP(1), "host keeps the real network's address: %08x",
+          nxm_ni_slot_ip(h->cli.netinfo, 0));
+
+    /* a joiner waits until the host has brought it onto the real network */
+    static const char pass[] = "session_simple key";
+    CHECK(start_join_pass(&s, a, LCID_SMASH, "alice", pass) == NXM_OK, "start join");
+    sim_run(&s, 1500 * MS);
+    CHECK(h->n_asks == 1, "host asked exactly once despite repeats (%d)", h->n_asks);
+    CHECK(!nxm_client_req_done(&a->cli, NULL, NULL), "joiner still waiting for the host");
+    CHECK(h->ask_slot == 1 && strcmp(h->ask_name, "alice") == 0 && h->ask_lcv == 9, "ask carries slot, name, version");
+    CHECK(h->ask_pass_len == sizeof(pass) && memcmp(h->ask_pass, pass, sizeof(pass)) == 0,
+          "ask carries the joiner's passphrase, terminator included");
+    nxm_client_join_answer(&h->cli, h->ask_id, NXM_OK, AIR_IP(4), station_mac, s.now_us);
+    uint32_t slot = 0;
+    CHECK(wait_req(&s, a, &slot) == NXM_OK && slot == 1, "admitted into slot 1");
+    sim_run(&s, 300 * MS);
+    CHECK(a->cli.in_room && nxm_ni_slot_ip(a->cli.netinfo, 1) == AIR_IP(4) && nxm_ni_slot_ip(a->cli.netinfo, 0) == AIR_IP(1),
+          "joiner sees the real network's addresses");
+    CHECK(memcmp(nxm_ni_cnode(a->cli.netinfo, 0) + NXM_NODE_MAC, console_mac, 6) == 0 &&
+              memcmp(a->cli.netinfo + NXM_NI_BSSID, console_mac, 6) == 0 &&
+              memcmp(nxm_ni_cnode(a->cli.netinfo, 1) + NXM_NODE_MAC, station_mac, 6) == 0,
+          "and its MAC addresses: the console's, and the station that stands in for the joiner");
+    CHECK(nxm_ni_ip_slot(a->cli.netinfo, AIR_IP(4)) == 1 && nxm_ni_ip_slot(a->cli.netinfo, AIR_IP(1)) == 0 &&
+              nxm_ni_ip_slot(a->cli.netinfo, AIR_IP(9)) < 0 && nxm_ni_broadcast(a->cli.netinfo) == AIR_IP(255),
+          "address <-> slot mapping follows the room");
+    CHECK(h->cli.netinfo[NXM_NI_NODE_COUNT] == 2, "two nodes");
+
+    clear_rx(&s);
+    pump_traffic(&s, 2 * SEC, 200);
+    CHECK(count_rx(h, 1, NULL) > 100 && count_rx(a, 0, NULL) > 100, "game traffic flows through a bridged room (%d/%d)",
+          count_rx(h, 1, NULL), count_rx(a, 0, NULL));
+
+    /* turned away */
+    int asks = h->n_asks;
+    CHECK(start_join_pass(&s, b, LCID_SMASH, "bob", pass) == NXM_OK, "start join 2");
+    sim_run(&s, 500 * MS);
+    CHECK(h->n_asks == asks + 1 && h->ask_slot == 2, "second joiner asked for slot 2");
+    nxm_client_join_answer(&h->cli, h->ask_id, NXM_E_REJECTED, 0, NULL, s.now_us);
+    CHECK(wait_req(&s, b, NULL) == NXM_E_REJECTED, "host can turn a joiner away");
+
+    /* an address outside the room's network, or one in use, is refused */
+    CHECK(start_join_pass(&s, b, LCID_SMASH, "bob", pass) == NXM_OK, "start join 3");
+    sim_run(&s, 500 * MS);
+    nxm_client_join_answer(&h->cli, h->ask_id, NXM_OK, 0x0A0D0003u, NULL, s.now_us);
+    CHECK(wait_req(&s, b, NULL) == NXM_E_REJECTED, "address outside the subnet refused");
+    CHECK(start_join_pass(&s, b, LCID_SMASH, "bob", pass) == NXM_OK, "start join 4");
+    sim_run(&s, 500 * MS);
+    nxm_client_join_answer(&h->cli, h->ask_id, NXM_OK, AIR_IP(4), NULL, s.now_us);
+    CHECK(wait_req(&s, b, NULL) == NXM_E_REJECTED, "address already in use refused");
+
+    /* the host never answers: the server gives up before the joiner does */
+    CHECK(start_join_pass(&s, b, LCID_SMASH, "bob", pass) == NXM_OK, "start join 5");
+    uint64_t t0 = s.now_us;
+    { int st = wait_req(&s, b, NULL); CHECK(st == NXM_E_TIMEOUT, "unanswered join times out (%d)", st); }
+    CHECK(s.now_us - t0 < NXM_JOIN_TIMEOUT_US, "server's answer came before the joiner's own timeout (%llu ms)",
+          (unsigned long long)((s.now_us - t0) / MS));
+    CHECK(h->cli.netinfo[NXM_NI_NODE_COUNT] == 2, "timed-out joiner holds no slot");
+
+    /* an old client without a passphrase still gets asked; the answer can be
+     * the one the host gave before */
+    CHECK(do_scan(&s, b, LCID_SMASH) == 1, "scan");
+    CHECK(nxm_client_join(&b->cli, nxm_client_scan_item(&b->cli, 0) + NXM_NI_SESSION_ID, 9, "bob", s.now_us) == NXM_OK,
+          "old-style join");
+    sim_run(&s, 500 * MS);
+    CHECK(h->ask_pass_len == 0, "no passphrase given, none passed on");
+    nxm_client_join_answer(&h->cli, h->ask_id, NXM_OK, AIR_IP(5), NULL, s.now_us);
+    CHECK(wait_req(&s, b, &slot) == NXM_OK && slot == 2, "admitted into slot 2");
+
+    /* the host leaves while someone waits */
+    CHECK(start_join_pass(&s, c, LCID_SMASH, "carol", pass) == NXM_OK, "start join 6");
+    sim_run(&s, 300 * MS);
+    CHECK(!nxm_client_req_done(&c->cli, NULL, NULL), "carol waiting");
+    nxm_client_leave(&h->cli, s.now_us);
+    CHECK(wait_req(&s, c, NULL) == NXM_E_NO_ROOM, "pending joiner told the room is gone");
+    sim_run(&s, 1 * SEC);
+    CHECK(!a->cli.in_room && !b->cli.in_room, "members see the room close");
+
+    /* ordinary rooms are untouched by a passphrase */
+    CHECK(do_create(&s, h, LCID_SMASH, 8, 0x5150) == NXM_OK, "ordinary create");
+    CHECK(start_join_pass(&s, a, LCID_SMASH, "alice", pass) == NXM_OK, "start ordinary join");
+    CHECK(wait_req(&s, a, &slot) == NXM_OK && slot == 1, "ordinary join needs no host answer");
+    sim_run(&s, 300 * MS);
+    CHECK(nxm_ni_slot_ip(a->cli.netinfo, 1) == nxm_slot_ip(1) && nxm_ni_broadcast(a->cli.netinfo) == NXM_VNET_BROADCAST,
+          "ordinary room keeps the virtual LAN");
+    sim_free(&s);
+}
+
+/* The sender raises its redundancy right after a loss: the extra copies reach
+ * further back than any earlier packet, and must not be handed to the game
+ * behind newer datagrams. */
+static void t_redundancy_raise(void) {
+    printf("redundancy raised after a loss\n");
+    sim s;
+    sim_init(&s, 91);
+    sim_node *h = sim_add_client(&s, SIM_NAT_NONE, 1, "r", NXM_REDUNDANCY_AUTO);
+    sim_node *a = sim_add_client(&s, SIM_NAT_NONE, 2, "r", 0);
+    wait_online(&s);
+    CHECK(do_create(&s, h, LCID_SMASH, 8, 0x77) == NXM_OK, "create");
+    CHECK(do_join_first(&s, a, LCID_SMASH, "a") == NXM_OK, "join");
+    sim_run(&s, 2 * SEC);
+    clear_rx(&s);
+    uint8_t buf[64];
+    memset(buf, 0, sizeof(buf));
+    for (uint32_t tag = 1; tag <= 4; tag++) {
+        nxm_put32(buf, tag);
+        if (tag == 2) a->link.loss = 1.0; /* lose datagram 2 */
+        if (tag == 4) a->cli.cfg.redundancy = 2; /* 4 carries 3 and 2 */
+        nxm_client_send(&a->cli, 0, 30000, 30000, buf, sizeof(buf), s.now_us);
+        a->link.loss = 0;
+        a->link.in_burst = false;
+        sim_run(&s, 50 * MS);
+    }
+    bool ord = false;
+    int n = count_rx(h, 1, &ord);
+    CHECK(ord && n == 3, "late copy of 2 not delivered after 3 (%d datagrams, %s)", n, ord ? "in order" : "out of order");
+    sim_free(&s);
+}
+
+/* Joins, rejoins, leaves and answers in random order on a bridged room, as a
+ * flaky radio and impatient games produce them. Nothing may crash (ASan) and
+ * the room must stay consistent. */
+static void t_bridged_chaos(void) {
+    printf("bridged room under random joins, rejoins and answers\n");
+    sim s;
+    sim_init(&s, 4242);
+    sim_node *h = sim_add_client(&s, SIM_NAT_NONE, 1, "x", NXM_REDUNDANCY_AUTO);
+    sim_node *j[3];
+    for (int i = 0; i < 3; i++) j[i] = sim_add_client(&s, SIM_NAT_CONE, 2 + i, "x", NXM_REDUNDANCY_AUTO);
+    wait_online(&s);
+    uint64_t rng = 99;
+    uint8_t ni[NXM_NETINFO_SIZE];
+    int creates = 0, answers = 0, joins = 0;
+    for (int step = 0; step < 3000; step++) {
+        int act = (int)(nxm_rand64(&rng) % 100);
+        if (!h->cli.in_room && !h->cli.want_room) {
+            make_netinfo(ni, LCID_SMASH, 1, "Big ED", 8, 0xB1D9E + (uint64_t)creates);
+            nxm_put32(ni + NXM_NI_NODES + NXM_NODE_IP, AIR_IP(1));
+            if (nxm_client_create_ex(&h->cli, ni, NXM_CREATE_F_BRIDGED, s.now_us) == NXM_OK) creates++;
+        } else if (act < 30) {
+            sim_node *n = j[nxm_rand64(&rng) % 3];
+            uint8_t st;
+            bool idle = nxm_client_req_done(&n->cli, &st, NULL) || !n->cli.want_room;
+            if (idle && h->cli.in_room) {
+                if (do_scan(&s, n, LCID_SMASH) > 0 &&
+                    nxm_client_join_ex(&n->cli, nxm_client_scan_item(&n->cli, 0) + NXM_NI_SESSION_ID, 9, "p",
+                                       (const uint8_t *)"k", 2, s.now_us) == NXM_OK)
+                    joins++;
+            }
+        } else if (act < 60 && h->n_asks) {
+            uint8_t mac[6] = {2, 1, 2, 3, 4, (uint8_t)act};
+            uint8_t status = act < 50 ? NXM_OK : NXM_E_REJECTED;
+            nxm_client_join_answer(&h->cli, h->ask_id, status, AIR_IP(2 + (uint32_t)(nxm_rand64(&rng) % 4)),
+                                   act & 1 ? mac : NULL, s.now_us);
+            answers++;
+        } else if (act < 70) {
+            sim_node *n = j[nxm_rand64(&rng) % 3];
+            if (n->cli.in_room || n->cli.want_room) nxm_client_leave(&n->cli, s.now_us);
+        } else if (act < 72 && h->cli.in_room) {
+            nxm_client_leave(&h->cli, s.now_us);
+        }
+        sim_run(&s, (uint64_t)(nxm_rand64(&rng) % 400) * MS);
+        /* consistency: no two members share an address in the host's view */
+        if (h->cli.in_room) {
+            for (int a = 0; a < NXM_MAX_NODES; a++)
+                for (int b = a + 1; b < NXM_MAX_NODES; b++) {
+                    const uint8_t *na = nxm_ni_cnode(h->cli.netinfo, a), *nb = nxm_ni_cnode(h->cli.netinfo, b);
+                    if (na[NXM_NODE_CONNECTED] && nb[NXM_NODE_CONNECTED] &&
+                        nxm_get32(na + NXM_NODE_IP) == nxm_get32(nb + NXM_NODE_IP))
+                        CHECK(false, "slots %d and %d share an address", a, b);
+                }
+        }
+    }
+    CHECK(creates > 1 && joins > 20 && answers > 50, "exercised (%d creates, %d joins, %d answers)", creates, joins,
+          answers);
+    CHECK(s.srv->stats.rooms <= NXM_SRV_MAX_ROOMS, "server sane");
+    sim_free(&s);
+}
+
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     t_basic();
@@ -581,6 +790,9 @@ int main(void) {
     t_nat();
     t_relay_only_quality();
     t_eight_players();
+    t_bridged();
+    t_redundancy_raise();
+    t_bridged_chaos();
     t_server_outage();
     t_loss();
     t_fuzz();

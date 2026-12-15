@@ -160,6 +160,18 @@ void sim_free(sim *s) {
     free(s->events);
 }
 
+static void client_join_ask(void *user, uint32_t joiner_id, int slot, const char *name, uint16_t lcv,
+                            const uint8_t *pass, size_t pass_len) {
+    sim_node *n = user;
+    n->n_asks++;
+    n->ask_id = joiner_id;
+    n->ask_slot = slot;
+    strncpy(n->ask_name, name, NXM_USERNAME_SIZE - 1);
+    n->ask_lcv = lcv;
+    n->ask_pass_len = pass_len;
+    memcpy(n->ask_pass, pass, pass_len);
+}
+
 sim_node *sim_add_client(sim *s, enum sim_nat nat, int nat_id, const char *lobby, uint8_t redundancy) {
     sim_node *n = &s->nodes[s->n_nodes];
     memset(n, 0, sizeof(*n));
@@ -182,7 +194,7 @@ sim_node *sim_add_client(sim *s, enum sim_nat nat, int nat_id, const char *lobby
     cfg.redundancy = redundancy;
     cfg.seed = nxm_rand64(&s->rng);
     strncpy(cfg.lobby, lobby, NXM_LOBBY_SIZE - 1);
-    nxm_client_cbs cb = {n, client_send, client_deliver, client_event};
+    nxm_client_cbs cb = {n, client_send, client_deliver, client_event, client_join_ask};
     nxm_client_init(&n->cli, &cfg, &cb);
     nxm_client_start(&n->cli, s->now_us);
     return n;

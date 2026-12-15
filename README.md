@@ -38,6 +38,7 @@ between the consoles, 0.1 to 0.5% packet loss before redundancy. See
 | `server/` | `nxmesh-server`: rooms, rendezvous and relay. One small UDP process |
 | `node/` | Socket runtime around the core, shared by PC tools and the Switch |
 | `sysmodule/` | Atmosphère sysmodule, a fork of [ldn_mitm](https://github.com/spacemeowx2/ldn_mitm) (GPLv2) |
+| `bridge/` | Air bridge: a Raspberry Pi with an RTL8812AU puts an **unmodded** console's local wireless session on nxmesh. See [bridge](bridge/README.md) |
 | `tools/nxmesh-peer` | Fake "game" for testing a server or a network path from a PC |
 | `sysmodule/nxdbg`, `tools/nxdbg` | USB debug bridge: screenshots, virtual controller, SD files and socket traces, with an MCP server so Claude can drive the console. See [tools/nxdbg](tools/nxdbg/README.md) |
 | `tests/` | Deterministic network simulator tests and a real-socket end-to-end test |
@@ -143,7 +144,8 @@ make test
 ```
 
 Runs the simulator tests (NAT types, loss, reordering, server restarts, fuzzed
-packets) and an end-to-end test with real UDP sockets on loopback.
+packets), an end-to-end test with real UDP sockets on loopback, and the air
+bridge's frame code and control path (with a pretend radio).
 
 Measured in those tests, with 60 packets per second per player:
 

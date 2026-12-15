@@ -133,7 +133,7 @@ static void cb_deliver(void *user, int src_slot, uint16_t src_port, uint16_t dst
                        const uint8_t *data, size_t len) {
     nxm_node *n = user;
     (void)broadcast;
-    nxm_proxy *p = proxy_get(n, nxm_slot_ip(src_slot), src_port, true);
+    nxm_proxy *p = proxy_get(n, nxm_ni_slot_ip(n->cli.netinfo, src_slot), src_port, true);
     if (!p) return;
     p->last_used_us = nxm_now_us();
     struct sockaddr_in sa = to_sockaddr(n->cfg.local_ip, dst_port);
@@ -203,7 +203,7 @@ int nxm_node_init(nxm_node *n, const nxm_node_cfg *cfg) {
     cc.redundancy = n->cfg.redundancy;
     cc.force_relay = n->cfg.force_relay;
     cc.seed = nxm_now_us() ^ ((uint64_t)n->tunnel_port << 32) ^ (uint64_t)(uintptr_t)n;
-    nxm_client_cbs cb = {n, cb_send, cb_deliver, cb_event};
+    nxm_client_cbs cb = {n, cb_send, cb_deliver, cb_event, NULL};
     nxm_client_init(&n->cli, &cc, &cb);
     return 0;
 }
@@ -288,7 +288,7 @@ void nxm_node_poll(nxm_node *n, int timeout_ms) {
                     if (ntohl(sa.sin_addr.s_addr) != n->cfg.local_ip) continue;
                     if ((size_t)len > NXM_MAX_PAYLOAD) { n->dropped_oversize++; continue; }
                     p->last_used_us = now;
-                    int dst = p->vip == NXM_VNET_BROADCAST ? NXM_SLOT_BROADCAST : nxm_ip_slot(p->vip);
+                    int dst = p->vip == nxm_ni_broadcast(n->cli.netinfo) ? NXM_SLOT_BROADCAST : nxm_ni_ip_slot(n->cli.netinfo, p->vip);
                     if (dst < 0) continue;
                     nxm_client_send(&n->cli, dst, ntohs(sa.sin_port), p->vport, n->rxbuf, (size_t)len, now);
                 }
@@ -337,7 +337,8 @@ void nxm_node_poll(nxm_node *n, int timeout_ms) {
 /* blocking operations                                                 */
 
 static int wait_request(nxm_node *n, uint32_t *value) {
-    for (int i = 0; i < 1000; i++) {
+    /* a join into a bridged room waits for the host's radio: allow ~10 s */
+    for (int i = 0; i < 2000; i++) {
         uint8_t st;
         lock(&n->lock);
         bool done = nxm_client_req_done(&n->cli, &st, value);
@@ -416,9 +417,14 @@ int nxm_node_update(nxm_node *n, uint8_t policy, bool has_adv, const uint8_t *ad
 }
 
 int nxm_node_join(nxm_node *n, const uint8_t session_id[NXM_SESSION_ID_SIZE], uint16_t lcv, const char *username) {
+    return nxm_node_join_ex(n, session_id, lcv, username, NULL, 0);
+}
+
+int nxm_node_join_ex(nxm_node *n, const uint8_t session_id[NXM_SESSION_ID_SIZE], uint16_t lcv, const char *username,
+                     const uint8_t *pass, size_t pass_len) {
     lock(&n->lock);
     proxy_close_all(n);
-    int rc = nxm_client_join(&n->cli, session_id, lcv, username, nxm_now_us());
+    int rc = nxm_client_join_ex(&n->cli, session_id, lcv, username, pass, pass_len, nxm_now_us());
     unlock(&n->lock);
     if (rc) return rc;
     rc = wait_request(n, NULL);
@@ -469,19 +475,27 @@ void nxm_node_stats(nxm_node *n, nxm_stats *out) {
 /* ------------------------------------------------------------------ */
 /* address translation                                                 */
 
+/* Is ip in the current room's network? Call locked. Ordinary rooms use the
+ * fixed virtual LAN; a bridged room uses the real console's 169.254.x net. */
+static bool room_net(nxm_node *n, uint32_t ip) {
+    return n->cli.in_room && nxm_ni_in_subnet(n->cli.netinfo, ip);
+}
+
 bool nxm_node_nat_out(nxm_node *n, uint32_t *ip, uint16_t *port) {
     bool limited = *ip == 0xFFFFFFFFu;
-    if (!limited && !nxm_ip_is_virtual(*ip)) return false;
+    if (!limited && !nxm_ip_is_virtual(*ip) && (*ip >> 16) != 0xA9FEu) return false; /* fast path */
     bool ok = false;
     lock(&n->lock);
-    if (n->cli.in_room) {
-        if (*ip == nxm_slot_ip(n->cli.my_slot)) {
+    if (n->cli.in_room && (limited || room_net(n, *ip))) {
+        const uint8_t *ni = n->cli.netinfo;
+        uint32_t bcast = nxm_ni_broadcast(ni);
+        if (*ip == nxm_ni_slot_ip(ni, n->cli.my_slot)) {
             /* talking to itself */
             *ip = n->cfg.local_ip;
             ok = true;
         } else {
-            uint32_t vip = (limited || *ip == NXM_VNET_BROADCAST) ? NXM_VNET_BROADCAST : *ip;
-            if (vip == NXM_VNET_BROADCAST || nxm_ip_slot(vip) >= 0) {
+            uint32_t vip = (limited || *ip == bcast) ? bcast : *ip;
+            if (vip == bcast || nxm_ni_ip_slot(ni, vip) >= 0) {
                 nxm_proxy *p = proxy_get(n, vip, *port, true);
                 if (p) {
                     *ip = n->cfg.local_ip;
@@ -494,7 +508,6 @@ bool nxm_node_nat_out(nxm_node *n, uint32_t *ip, uint16_t *port) {
     unlock(&n->lock);
     return ok;
 }
-
 bool nxm_node_nat_in(nxm_node *n, uint32_t *ip, uint16_t *port) {
     if (*ip != n->cfg.local_ip) return false;
     bool ok = false;
@@ -513,9 +526,27 @@ bool nxm_node_nat_in(nxm_node *n, uint32_t *ip, uint16_t *port) {
 }
 
 bool nxm_node_is_own_vip(nxm_node *n, uint32_t ip) {
-    if (!nxm_ip_is_virtual(ip)) return false;
     lock(&n->lock);
-    bool own = n->cli.in_room && ip == nxm_slot_ip(n->cli.my_slot);
+    bool own = n->cli.in_room && ip == nxm_ni_slot_ip(n->cli.netinfo, n->cli.my_slot);
     unlock(&n->lock);
     return own;
+}
+
+bool nxm_node_ip_is_virtual(nxm_node *n, uint32_t ip) {
+    if (nxm_ip_is_virtual(ip)) return true;
+    lock(&n->lock);
+    bool v = room_net(n, ip);
+    unlock(&n->lock);
+    return v;
+}
+
+bool nxm_node_my_ip(nxm_node *n, uint32_t *ip, uint32_t *mask) {
+    lock(&n->lock);
+    bool ok = n->cli.in_room;
+    if (ok) {
+        *ip = nxm_ni_slot_ip(n->cli.netinfo, n->cli.my_slot);
+        *mask = NXM_VNET_MASK;
+    }
+    unlock(&n->lock);
+    return ok;
 }

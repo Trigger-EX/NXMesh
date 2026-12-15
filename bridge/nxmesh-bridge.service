@@ -1,0 +1,26 @@
+# systemd unit for the air bridge. Installed by bridge/install.sh; settings
+# live in /etc/nxmesh/bridge.conf. Logs: journalctl -u nxmesh-bridge -f
+[Unit]
+Description=nxmesh air bridge (unmodded Switch <-> nxmesh room)
+After=network-online.target
+Wants=network-online.target
+# keep retrying forever: the adapter or the network may come up late
+StartLimitIntervalSec=0
+
+[Service]
+EnvironmentFile=/etc/nxmesh/bridge.conf
+# no keys yet (first boot before they are copied): wait without touching the adapter
+ExecStartPre=/bin/sh -c 'test -s "$KEYS" || { echo "waiting for $KEYS"; exit 1; }'
+# reload the Wi-Fi driver in two-station mode and firewall the ldn* interfaces
+ExecStartPre=/opt/nxmesh-bridge/ldn-mode.sh
+ExecStart=/opt/nxmesh-bridge/nxmesh-bridge --server ${SERVER} --lobby ${LOBBY} --keys ${KEYS} \
+          --max-stations ${MAX_STATIONS} --helper "${PYTHON} /opt/nxmesh-bridge/ldn_air.py" $LED_OPTS
+# the ACT LED blinks while connected to the server; after a crash, give it back
+ExecStopPost=-/opt/nxmesh-bridge/nxmesh-bridge --led-restore
+# lets the bridge show "connected to ..." as the Status: line of systemctl status
+NotifyAccess=main
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
