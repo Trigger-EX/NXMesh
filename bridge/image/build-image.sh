@@ -191,6 +191,10 @@ LOBBY=$LOBBY
 KEYS=/etc/nxmesh/prod.keys
 PYTHON=/opt/ldn-venv/bin/python
 MAX_STATIONS=2
+# Status LED: the green ACT LED flashes fast for 2 s once the server answers,
+# then blinks three times every 3 s while connected. LED_OPTS="--led off"
+# turns that off; add --led-invert if it is lit when it should be dark.
+LED_OPTS=""
 CONF
 cat > "$BOOTDIR/nxmesh/README.txt" <<'TXT'
 Put prod.keys (from your own Switch, dumped with Lockpick_RCM) in this folder

@@ -45,6 +45,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "../server/sd_notify.h"
+
 #define MAX_STATIONS 7
 #define HELPER_LINE_MAX 4096
 #define JOIN_GRACE_US (3 * 1000000ull)   /* answered: time for the room to show the player */
@@ -74,6 +76,8 @@ static struct {
     const char *lcid;
     int max_stations;
     bool verbose;
+    const char *led_arg; /* --led: auto, off or a name under /sys/class/leds */
+    bool led_invert;
 
     nxm_client cli;
     int tunnel_fd;
@@ -118,6 +122,144 @@ static void logf_(const char *fmt, ...) {
     vfprintf(stderr, fmt, ap);
     fputc('\n', stderr);
     va_end(ap);
+}
+
+/* ------------------------------------------------------------------ */
+/* status LED (headless Pi: the ACT LED says "connected to the server")
+ *
+ * While the bridge is registered with the server it drives the LED itself:
+ * ten fast flashes right after connecting, then three short blinks every
+ * three seconds for as long as the server is reachable. Offline, or when the
+ * bridge stops, the LED gets its normal trigger back (SD card activity).
+ * The trigger it found at the first start since boot is kept in /run, so a
+ * restart after a crash still restores the right one. */
+
+#define LED_RUN_FILE "/run/nxmesh-bridge.led"
+#define LED_STEP_US 100000ull /* pattern resolution */
+#define LED_BURST_STEPS 20    /* 2 s of 100 ms on/off right after connecting */
+#define LED_CYCLE_STEPS 30    /* then a 3 s cycle: on/off x3, then dark */
+
+static struct {
+    char name[64];        /* "" = no LED */
+    char trigger[64];     /* to put back */
+    char on[16];          /* brightness value for lit */
+    bool active;          /* we are driving it */
+    uint64_t since_us;
+    int last;             /* last written state, -1 none */
+} led = {.last = -1};
+
+static bool write_file(const char *path, const char *val) {
+    int fd = open(path, O_WRONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    ssize_t n = write(fd, val, strlen(val));
+    close(fd);
+    return n == (ssize_t)strlen(val);
+}
+
+static bool read_file(const char *path, char *buf, size_t size) {
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    ssize_t n = read(fd, buf, size - 1);
+    close(fd);
+    if (n <= 0) return false;
+    buf[n] = 0;
+    return true;
+}
+
+static void led_attr(const char *attr, const char *val) {
+    char path[160];
+    snprintf(path, sizeof(path), "/sys/class/leds/%s/%s", led.name, attr);
+    write_file(path, val);
+}
+
+/* Looks up the LED and remembers the trigger to restore. Quietly does
+ * nothing if there is none (not a Pi) or it is not writable. */
+static void led_init(void) {
+    const char *want = g.led_arg && g.led_arg[0] ? g.led_arg : "auto";
+    if (!strcmp(want, "off") || !strcmp(want, "none")) return;
+    /* ACT on current Raspberry Pi kernels, led0 on older ones */
+    const char *cands[] = {"ACT", "led0"};
+    for (int i = 0; i < 2 && !led.name[0]; i++) {
+        const char *n = strcmp(want, "auto") ? want : cands[i];
+        char path[160];
+        snprintf(path, sizeof(path), "/sys/class/leds/%s/trigger", n);
+        if (access(path, W_OK) == 0) snprintf(led.name, sizeof(led.name), "%s", n);
+        if (strcmp(want, "auto")) break;
+    }
+    if (!led.name[0]) {
+        if (strcmp(want, "auto")) logf_("led: /sys/class/leds/%s not found or not writable, no status LED", want);
+        return;
+    }
+    char buf[2048], path[160];
+    /* first start since boot: save the current trigger (the one in brackets) */
+    if (!read_file(LED_RUN_FILE, buf, sizeof(buf)) || sscanf(buf, "%*63s %63s", led.trigger) != 1) {
+        snprintf(path, sizeof(path), "/sys/class/leds/%s/trigger", led.name);
+        char *open_b = read_file(path, buf, sizeof(buf)) ? strchr(buf, '[') : NULL;
+        char *close_b = open_b ? strchr(open_b, ']') : NULL;
+        if (open_b && close_b && close_b - open_b - 1 < (int)sizeof(led.trigger)) {
+            *close_b = 0;
+            snprintf(led.trigger, sizeof(led.trigger), "%s", open_b + 1);
+        } else {
+            snprintf(led.trigger, sizeof(led.trigger), "mmc0");
+        }
+        char line[160];
+        snprintf(line, sizeof(line), "%s %s\n", led.name, led.trigger);
+        int fd = open(LED_RUN_FILE, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+        if (fd >= 0) {
+            if (write(fd, line, strlen(line)) < 0) { /* best effort */ }
+            close(fd);
+        }
+    }
+    snprintf(path, sizeof(path), "/sys/class/leds/%s/max_brightness", led.name);
+    if (!read_file(path, led.on, sizeof(led.on)) || atoi(led.on) <= 0) snprintf(led.on, sizeof(led.on), "1");
+    led.on[strcspn(led.on, "\n")] = 0;
+    led_attr("trigger", led.trigger); /* a crashed run may have left it dark */
+    logf_("led: %s shows the server connection (normal trigger '%s')%s", led.name, led.trigger,
+          g.led_invert ? ", inverted" : "");
+}
+
+static void led_connected(bool online, uint64_t now) {
+    if (!led.name[0] || online == led.active) return;
+    led.active = online;
+    led.last = -1;
+    led.since_us = now;
+    led_attr("trigger", online ? "none" : led.trigger);
+}
+
+static void led_tick(uint64_t now) {
+    if (!led.active) return;
+    uint64_t step = (now - led.since_us) / LED_STEP_US;
+    int lit;
+    if (step < LED_BURST_STEPS) lit = !(step & 1);
+    else {
+        uint64_t k = (step - LED_BURST_STEPS) % LED_CYCLE_STEPS;
+        lit = k < 6 && !(k & 1);
+    }
+    if (g.led_invert) lit = !lit;
+    if (lit == led.last) return;
+    led.last = lit;
+    led_attr("brightness", lit ? led.on : "0");
+}
+
+/* --led-restore, for ExecStopPost: put the saved trigger back after a crash */
+static int led_restore(void) {
+    char buf[256], name[64], trig[64];
+    if (!read_file(LED_RUN_FILE, buf, sizeof(buf)) || sscanf(buf, "%63s %63s", name, trig) != 2) return 0;
+    char path[160];
+    snprintf(path, sizeof(path), "/sys/class/leds/%s/trigger", name);
+    write_file(path, trig);
+    return 0;
+}
+
+/* The "Status:" line of `systemctl status nxmesh-bridge`. */
+static void set_status(const char *fmt, ...) {
+    char msg[256];
+    int o = snprintf(msg, sizeof(msg), "STATUS=");
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(msg + o, sizeof(msg) - (size_t)o, fmt, ap);
+    va_end(ap);
+    nxm_sd_notify(msg);
 }
 
 static bool parse_ip(const char *s, uint32_t *ip) {
@@ -347,8 +489,19 @@ static void cb_send(void *user, nxm_addr to, const uint8_t *data, size_t len) {
 static void cb_event(void *user, int ev, int arg) {
     (void)user;
     switch (ev) {
-        case NXM_EV_ONLINE: logf_("server: online"); break;
-        case NXM_EV_OFFLINE: logf_("server: offline"); break;
+        case NXM_EV_ONLINE:
+            logf_("server: online");
+            led_connected(true, now_us());
+            set_status("connected to %s:%u%s%s", g.server_host, g.server_port, g.lobby ? ", lobby " : "",
+                       g.lobby ? g.lobby : "");
+            break;
+        case NXM_EV_OFFLINE:
+            logf_("server: offline");
+            led_connected(false, now_us());
+            set_status(arg == NXM_E_VERSION ? "server %s:%u runs another protocol version: update one side"
+                                            : "lost the server %s:%u, retrying",
+                       g.server_host, g.server_port);
+            break;
         case NXM_EV_ROOM_CLOSED:
             logf_("room closed (%d)", arg);
             sta_close_all("room closed");
@@ -616,7 +769,11 @@ static void usage(void) {
             "  --lobby NAME         nxmesh lobby (default: none)\n"
             "  --max-stations N     remote players the adapter carries (default 2)\n"
             "  --lcid ID            game to bridge (default: Super Smash Bros. Ultimate)\n"
-            "  --helper CMD         radio helper (default: python3 ldn_air.py next to this binary)\n");
+            "  --helper CMD         radio helper (default: python3 ldn_air.py next to this binary)\n"
+            "  --led NAME           LED that blinks while connected to the server: auto (ACT or led0,\n"
+            "                       the Raspberry Pi activity LED; default), off, or a name in /sys/class/leds\n"
+            "  --led-invert         for an LED that lights on 0 (dark while connected otherwise)\n"
+            "  --led-restore        give the LED its normal trigger back and exit (ExecStopPost)\n");
     exit(2);
 }
 
@@ -628,6 +785,8 @@ int main(int argc, char **argv) {
         const char *a = argv[i];
         const char *v = i + 1 < argc ? argv[i + 1] : NULL;
         if (!strcmp(a, "-v")) { g.verbose = true; continue; }
+        if (!strcmp(a, "--led-invert")) { g.led_invert = true; continue; }
+        if (!strcmp(a, "--led-restore")) return led_restore();
         if (!v) usage();
         i++;
         if (!strcmp(a, "--server")) {
@@ -642,6 +801,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--lcid")) g.lcid = v;
         else if (!strcmp(a, "--helper")) g.helper = v;
         else if (!strcmp(a, "--max-stations")) g.max_stations = atoi(v);
+        else if (!strcmp(a, "--led")) g.led_arg = v;
         else usage();
     }
     if (!g.phy) g.phy = "auto";
@@ -702,6 +862,8 @@ int main(int argc, char **argv) {
 
     helper_start();
     logf_("nxmesh-bridge: server %s:%u, %d station(s) on %s", g.server_host, g.server_port, g.max_stations, g.phy);
+    led_init();
+    set_status("connecting to %s:%u", g.server_host, g.server_port);
 
     uint64_t last_upkeep = 0, last_stats = now_us();
     while (!g_quit) {
@@ -733,6 +895,7 @@ int main(int argc, char **argv) {
         for (int f = 2; f < nf; f++)
             if ((fds[f].revents & POLLIN) && who[f]->used && who[f]->fd == fds[f].fd) sta_rx(who[f], now);
         nxm_client_tick(&g.cli, now);
+        led_tick(now);
         if (now - last_upkeep >= 100000) {
             last_upkeep = now;
             upkeep(now);
@@ -746,6 +909,7 @@ int main(int argc, char **argv) {
     }
 
     logf_("shutting down");
+    led_connected(false, now_us());
     sta_close_all("shutdown");
     if (g.cli.in_room || g.cli.want_room) {
         nxm_client_leave(&g.cli, now_us());

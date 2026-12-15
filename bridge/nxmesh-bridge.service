@@ -14,7 +14,11 @@ ExecStartPre=/bin/sh -c 'test -s "$KEYS" || { echo "waiting for $KEYS"; exit 1; 
 # reload the Wi-Fi driver in two-station mode and firewall the ldn* interfaces
 ExecStartPre=/opt/nxmesh-bridge/ldn-mode.sh
 ExecStart=/opt/nxmesh-bridge/nxmesh-bridge --server ${SERVER} --lobby ${LOBBY} --keys ${KEYS} \
-          --max-stations ${MAX_STATIONS} --helper "${PYTHON} /opt/nxmesh-bridge/ldn_air.py"
+          --max-stations ${MAX_STATIONS} --helper "${PYTHON} /opt/nxmesh-bridge/ldn_air.py" $LED_OPTS
+# the ACT LED blinks while connected to the server; after a crash, give it back
+ExecStopPost=-/opt/nxmesh-bridge/nxmesh-bridge --led-restore
+# lets the bridge show "connected to ..." as the Status: line of systemctl status
+NotifyAccess=main
 Restart=always
 RestartSec=10
 
