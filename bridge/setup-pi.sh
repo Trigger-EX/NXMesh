@@ -66,6 +66,8 @@ else
 fi
 # a newer kernel's own rtw88 8812au driver must not grab the adapter first
 echo "blacklist rtw88_8812au" > /etc/modprobe.d/nxmesh-rtw88.conf
+# two-station mode from boot: ldn-mode.sh then never reloads the driver
+echo "options rtw_core dual_sta=1 sw_crypto=1" > /etc/modprobe.d/nxmesh-dualsta.conf
 
 say "ldn library"
 [ -x /opt/ldn-venv/bin/python ] || python3 -m venv /opt/ldn-venv

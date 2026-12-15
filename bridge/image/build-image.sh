@@ -130,6 +130,10 @@ install -d "$ROOT/lib/firmware/rtw88"
 install -m 644 "$RTW/firmware/rtw8812a_fw.bin" "$ROOT/lib/firmware/rtw88/"
 # the kernel's own rtw88 8812au driver must not grab the adapter first
 echo "blacklist rtw88_8812au" > "$ROOT/etc/modprobe.d/nxmesh-rtw88.conf"
+# load the adapter in two-station mode from boot, so ldn-mode.sh never has to
+# reload the driver (a reload re-applies Wi-Fi regulatory rules, which can
+# knock the Pi's own Wi-Fi off its network)
+echo "options rtw_core dual_sta=1 sw_crypto=1" > "$ROOT/etc/modprobe.d/nxmesh-dualsta.conf"
 
 echo "== bridge (static, ARMv6)"
 "$WORK/venv/bin/python" -m ziglang cc -target arm-linux-musleabihf -mcpu=arm1176jzf_s -static -O2 \
