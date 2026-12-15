@@ -15,6 +15,7 @@
 #include <unistd.h>
 
 #include "nxm/server.h"
+#include "sd_notify.h"
 
 static int g_fd = -1;
 static volatile sig_atomic_t g_stop;
@@ -51,6 +52,18 @@ static void do_send(void *user, nxm_addr to, const uint8_t *data, size_t len) {
             fprintf(stderr, "sendto %u.%u.%u.%u:%u len %zu failed: %s (%lu so far)\n", to.ip >> 24, (to.ip >> 16) & 255,
                     (to.ip >> 8) & 255, to.ip & 255, to.port, len, strerror(errno), fails);
     }
+}
+
+/* The "Status:" line of `systemctl status nxmesh-server`, sent only on change. */
+static void update_status(const nxm_server *srv) {
+    static uint32_t last_clients = UINT32_MAX, last_rooms = UINT32_MAX;
+    if (srv->stats.clients == last_clients && srv->stats.rooms == last_rooms) return;
+    last_clients = srv->stats.clients;
+    last_rooms = srv->stats.rooms;
+    char msg[96];
+    snprintf(msg, sizeof(msg), "STATUS=%u client%s online, %u room%s open", last_clients, last_clients == 1 ? "" : "s",
+             last_rooms, last_rooms == 1 ? "" : "s");
+    nxm_sd_notify(msg);
 }
 
 static void on_signal(int sig) {
@@ -138,6 +151,7 @@ int main(int argc, char **argv) {
         if (now - last_tick >= 20000) {
             nxm_server_tick(srv, now);
             last_tick = now;
+            update_status(srv);
         }
         if (g_verbose && now - last_stats >= 10000000ull) {
             last_stats = now;

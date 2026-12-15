@@ -285,14 +285,23 @@ static void on_hello(nxm_server *s, nxm_addr from, uint32_t session, nxm_rd *r, 
             if (k->used && nxm_addr_eq(k->addr, from) && k->room < 0) { c = k; break; }
         }
     }
+    bool fresh = false;
     if (!c) {
         c = client_alloc(s, from, now_us);
         if (!c) { send_err(s, from, 0, NXM_E_SERVER_FULL); return; }
+        fresh = true;
     }
     c->last_rx_us = now_us;
     c->lan = lan;
     if (c->room < 0) memcpy(c->lobby, lobby, NXM_LOBBY_SIZE);
     send_welcome(s, c, resumed);
+    /* one line per device that comes online, for journalctl / systemctl status;
+     * HELLO retransmits of the same session are not logged again */
+    if (fresh || resumed)
+        slog(s, "client %08x %s from %u.%u.%u.%u:%u (lan %u.%u.%u.%u), lobby '%s', %u client%s online", c->id,
+             fresh ? "connected" : "reconnected", from.ip >> 24, (from.ip >> 16) & 255, (from.ip >> 8) & 255,
+             from.ip & 255, from.port, lan.ip >> 24, (lan.ip >> 16) & 255, (lan.ip >> 8) & 255, lan.ip & 255,
+             c->lobby, s->stats.clients, s->stats.clients == 1 ? "" : "s");
     /* a resumed member needs to learn the current endpoints again, and its
      * peers need to learn its new one */
     if (resumed && c->room >= 0) room_push_all(s, &s->rooms[c->room], now_us);

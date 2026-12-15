@@ -12,7 +12,7 @@ set -e
 cd "$(dirname "$0")/.."
 
 CONF=/etc/nxmesh/bridge.conf
-SERVER= LOBBY= KEYS= PYTHON= MAX=
+SERVER= LOBBY= KEYS= PYTHON= MAX= LED_OPTS=
 [ -f $CONF ] && . $CONF && MAX=$MAX_STATIONS
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -48,6 +48,10 @@ LOBBY=$LOBBY
 KEYS=$KEYS
 PYTHON=$PYTHON
 MAX_STATIONS=$MAX
+# Status LED: the ACT LED flashes fast for 2 s once the server answers, then
+# blinks three times every 3 s while connected. "--led off" turns that off;
+# add "--led-invert" if the LED is lit when it should be dark.
+LED_OPTS="$LED_OPTS"
 CONF
 chmod 644 $CONF
 

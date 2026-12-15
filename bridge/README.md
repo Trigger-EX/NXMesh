@@ -142,6 +142,23 @@ running kernel. `install.sh` copies what it needs to `/opt/nxmesh-bridge`; run i
 again after a `git pull` to update. Settings: `/etc/nxmesh/bridge.conf`.
 Logs: `journalctl -u nxmesh-bridge -f`.
 
+**Checking it without a screen.** The Pi's green ACT LED says whether the
+bridge reached the server:
+
+| LED | Meaning |
+| --- | --- |
+| Fast flashing for 2 s | The server just answered (after boot, or after the connection came back) |
+| Three short blinks every 3 s | Connected to the server, ready for the console |
+| Normal flicker (SD card activity) | Not connected: still booting, waiting for Wi-Fi or `prod.keys`, or the server is unreachable |
+
+If the LED is lit where it should be dark (some older boot configs swap it on
+the Pi Zero), add `LED_OPTS="--led-invert"` to `bridge.conf`; `LED_OPTS="--led off"`
+leaves the LED alone. Over SSH, `systemctl status nxmesh-bridge` shows the same
+thing as its `Status:` line (`connected to ...`, `connecting to ...` or
+`lost the server ..., retrying`). On the server, `systemctl status nxmesh-server`
+shows how many devices are online, and the log gets a
+`client ... connected from <address>` line for each one that comes online.
+
 ## Files
 
 - `nxmesh-bridge.c`: the daemon (nxmesh client as the room's host, raw data path).
