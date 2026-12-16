@@ -1,7 +1,7 @@
 #!/bin/bash
 # Build a ready-to-flash Raspberry Pi OS Lite (32-bit) image with the air bridge
 # in it: the patched rtw88 driver for every kernel in the image (Pi Zero/1, 2/3,
-# 4/5), the ldn library, the bridge, its boot services and a hardware watchdog.
+# 4/5), the ldn library, the bridge and its boot services.
 # No keys go in the image: after flashing, put prod.keys in the "nxmesh" folder
 # of the boot partition (any PC can open it).
 #
@@ -130,6 +130,10 @@ install -d "$ROOT/lib/firmware/rtw88"
 install -m 644 "$RTW/firmware/rtw8812a_fw.bin" "$ROOT/lib/firmware/rtw88/"
 # the kernel's own rtw88 8812au driver must not grab the adapter first
 echo "blacklist rtw88_8812au" > "$ROOT/etc/modprobe.d/nxmesh-rtw88.conf"
+# load the adapter in two-station mode from boot, so ldn-mode.sh never has to
+# reload the driver (a reload re-applies Wi-Fi regulatory rules, which can
+# knock the Pi's own Wi-Fi off its network)
+echo "options rtw_core dual_sta=1 sw_crypto=1" > "$ROOT/etc/modprobe.d/nxmesh-dualsta.conf"
 
 echo "== bridge (static, ARMv6)"
 "$WORK/venv/bin/python" -m ziglang cc -target arm-linux-musleabihf -mcpu=arm1176jzf_s -static -O2 \
@@ -137,7 +141,7 @@ echo "== bridge (static, ARMv6)"
     -o "$WORK/nxmesh-bridge" "$REPO/bridge/nxmesh-bridge.c" "$REPO/bridge/air_frame.c" "$REPO/core/src/client.c"
 install -d "$ROOT/opt/nxmesh-bridge" "$ROOT/etc/nxmesh"
 install -m 755 "$WORK/nxmesh-bridge" "$REPO/bridge/ldn-mode.sh" "$REPO/bridge/normal-mode.sh" \
-    "$REPO/bridge/image/nxmesh-import.sh" "$ROOT/opt/nxmesh-bridge/"
+    "$REPO/bridge/image/nxmesh-import.sh" "$REPO/bridge/image/nxmesh-diag.sh" "$ROOT/opt/nxmesh-bridge/"
 install -m 644 "$REPO/bridge/ldn_air.py" "$REPO/bridge/image/nxmesh-wifi.py" "$ROOT/opt/nxmesh-bridge/"
 
 echo "== ldn library"
@@ -161,18 +165,28 @@ chmod 755 "$ROOT/opt/ldn-venv/bin/python"
 QEMU_CPU=arm1176 chroot "$ROOT" /opt/ldn-venv/bin/python -c 'import ldn, trio, netlink; from Crypto.Cipher import AES; AES.new(bytes(16), AES.MODE_GCM, nonce=bytes(12)).encrypt_and_digest(b"x"); print("ldn imports fine")'
 
 echo "== services and settings"
-install -m 644 "$REPO/bridge/nxmesh-bridge.service" "$REPO/bridge/image/nxmesh-import.service" "$ROOT/etc/systemd/system/"
-install -d "$ROOT/etc/systemd/system/multi-user.target.wants"
+install -m 644 "$REPO/bridge/nxmesh-bridge.service" "$REPO/bridge/image/nxmesh-import.service" \
+    "$REPO/bridge/image/nxmesh-diag.service" "$REPO/bridge/image/nxmesh-diag.timer" "$ROOT/etc/systemd/system/"
+install -d "$ROOT/etc/systemd/system/multi-user.target.wants" "$ROOT/etc/systemd/system/timers.target.wants"
 for s in nxmesh-import nxmesh-bridge; do
     ln -sfn "/etc/systemd/system/$s.service" "$ROOT/etc/systemd/system/multi-user.target.wants/$s.service"
 done
+# status.txt on the boot partition: the bridge's state, readable on any PC
+ln -sfn /etc/systemd/system/nxmesh-diag.timer "$ROOT/etc/systemd/system/timers.target.wants/nxmesh-diag.timer"
+# logs survive a reboot or a pulled plug (Raspberry Pi OS keeps them in RAM)
+install -d "$ROOT/etc/systemd/journald.conf.d"
+install -m 644 "$REPO/bridge/image/journald-persistent.conf" "$ROOT/etc/systemd/journald.conf.d/50-nxmesh-persistent.conf"
+# SSH on from the first boot, whatever Imager's settings did (the base image
+# has it off and relies on Imager's cloud-init step, which can fail), and host
+# keys made whenever they are missing, not only on a first boot that finished
+ln -sfn /usr/lib/systemd/system/ssh.service "$ROOT/etc/systemd/system/multi-user.target.wants/ssh.service"
+ln -sfn /usr/lib/systemd/system/ssh.service "$ROOT/etc/systemd/system/sshd.service"
+install -d "$ROOT/etc/systemd/system/ssh.service.d"
+install -m 644 "$REPO/bridge/image/ssh-hostkeys.conf" "$ROOT/etc/systemd/system/ssh.service.d/nxmesh-hostkeys.conf"
 # the Pi's own network manager stays off the adapter and its station
 # interfaces (else it may join the home Wi-Fi on the adapter, not the Pi's own)
 install -d "$ROOT/etc/NetworkManager/conf.d"
 printf '[keyfile]\nunmanaged-devices=interface-name:ldn*;driver:rtw_8812au\n' > "$ROOT/etc/NetworkManager/conf.d/nxmesh-ldn.conf"
-# a hung Pi reboots itself
-install -d "$ROOT/etc/systemd/system.conf.d"
-printf '[Manager]\nRuntimeWatchdogSec=15s\n' > "$ROOT/etc/systemd/system.conf.d/nxmesh-watchdog.conf"
 # the driver is built for these kernels: an upgrade must not replace them
 chroot "$ROOT" sh -c 'apt-mark hold $(dpkg-query -W -f "\${Package}\n" "linux-image-*" "linux-headers-*" 2>/dev/null) >/dev/null'
 
@@ -200,6 +214,10 @@ cat > "$BOOTDIR/nxmesh/README.txt" <<'TXT'
 Put prod.keys (from your own Switch, dumped with Lockpick_RCM) in this folder
 before the first boot. The Pi moves it somewhere only it can read and deletes
 it from here. Settings are in bridge.conf.
+
+Status: status.txt in this folder shows what the Pi is doing (network, SSH,
+bridge log, adapter). The Pi rewrites it 2 minutes after boot and every 10
+minutes. Unplug the Pi, put the card in a PC and open it.
 
 Wi-Fi: the Pi uses what you set in Raspberry Pi Imager. To change it later,
 create wifi.txt in this folder with these lines, then reboot the Pi:

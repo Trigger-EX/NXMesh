@@ -66,17 +66,13 @@ else
 fi
 # a newer kernel's own rtw88 8812au driver must not grab the adapter first
 echo "blacklist rtw88_8812au" > /etc/modprobe.d/nxmesh-rtw88.conf
+# two-station mode from boot: ldn-mode.sh then never reloads the driver
+echo "options rtw_core dual_sta=1 sw_crypto=1" > /etc/modprobe.d/nxmesh-dualsta.conf
 
 say "ldn library"
 [ -x /opt/ldn-venv/bin/python ] || python3 -m venv /opt/ldn-venv
 /opt/ldn-venv/bin/pip install --upgrade pip
 /opt/ldn-venv/bin/pip install ldn==0.0.22
-
-say "watchdog"
-# a hung Pi reboots itself instead of waiting for someone to pull the plug
-install -d /etc/systemd/system.conf.d
-printf '[Manager]\nRuntimeWatchdogSec=15s\n' > /etc/systemd/system.conf.d/nxmesh-watchdog.conf
-systemctl daemon-reexec
 
 say "bridge service"
 # shellcheck disable=SC2086

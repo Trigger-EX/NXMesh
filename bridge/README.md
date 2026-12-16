@@ -30,6 +30,13 @@ Limits:
 
 - The console must **host**. Joining a session hosted by a modded player is
   not supported (that needs an access point mode the adapter's driver lacks).
+- It links an unmodded console to **modded** players only. Two unmodded
+  consoles in different homes can't be linked: the far one would need the Pi
+  to pretend to be a host, which is the same missing access point mode.
+- The modded players must be in `mode = internet`. A modded console in
+  `observe` mode, or with ldn_mitm switched off, uses its real radio: next to
+  the unmodded console it joins directly (no Pi involved), and from another
+  house it finds nothing.
 - One RTL8812AU carries **two** remote players (the driver patch allows two
   stations). That is the "two modded + one unmodded" room.
 - The game is Super Smash Bros. Ultimate by default (`--lcid` for others).
@@ -119,7 +126,7 @@ sudo ~/nxmesh/bridge/setup-pi.sh --server <PUBLIC server address>:11453 \
 ```
 
 `setup-pi.sh` does steps 1 to 3 and the install below: kernel headers, the
-patched driver, a venv with `ldn`, the bridge, a hardware watchdog and the boot
+patched driver, a venv with `ldn`, the bridge and the boot
 service. It takes 30 to 60 minutes on a Pi Zero. If it says the kernel was
 updated, reboot and run the same command again.
 
@@ -158,6 +165,34 @@ thing as its `Status:` line (`connected to ...`, `connecting to ...` or
 `lost the server ..., retrying`). On the server, `systemctl status nxmesh-server`
 shows how many devices are online, and the log gets a
 `client ... connected from <address>` line for each one that comes online.
+
+## Troubleshooting
+
+**No SSH.** Images from 2026-12-15 on turn SSH on themselves and make missing
+host keys at every start. On an older image, at the Pi's own screen run
+`sudo ssh-keygen -A && sudo systemctl enable --now ssh`, then
+`systemctl status ssh`. From the PC use `ssh <user>@<hostname>.local` (or the
+address from `hostname -I`); a plain hostname without `.local` usually
+doesn't resolve.
+
+**Reading the state without SSH.** The image writes `nxmesh/status.txt` on the
+boot partition 2 minutes after boot and every 10 minutes: addresses, whether
+the internet answers, SSH, the bridge log, the adapter and its driver options.
+Unplug the Pi, put the card in a PC and open the file. The full log is kept on
+the card too (`journalctl -b -1 -u nxmesh-bridge` shows the boot before).
+
+**Which step failed.** The bridge log (`journalctl -u nxmesh-bridge`, or
+status.txt) goes through these lines in order; the first one missing is
+where it stops:
+
+| Line | If it never appears |
+| --- | --- |
+| `server: online` | The Pi can't reach the server: wrong address in `bridge.conf`, the server is down, or its port forward is missing. |
+| `console session found on channel N` | The adapter doesn't see the console's arena: the console isn't hosting a local wireless arena, it's out of the adapter's range, or the driver isn't in two-station mode (`dual_sta`/`sw_crypto` in status.txt). |
+| `bridged room open` | The server refused the room (`request C failed`), for example a server built before bridged rooms existed. |
+| `join <name> into slot N` | The modded player never asked to join: they're not in internet mode, use another lobby or server, or don't see the room. |
+| `station ldnN joined the console as ...` | The console refused the Pi's station. |
+| `stats: ... mesh->air` above 0 | The modded player's game sends nothing back. |
 
 ## Files
 
