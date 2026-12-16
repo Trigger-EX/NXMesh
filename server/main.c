@@ -27,15 +27,27 @@ static uint64_t now_us(void) {
     return (uint64_t)ts.tv_sec * 1000000ull + (uint64_t)ts.tv_nsec / 1000ull;
 }
 
-static void log_line(void *user, const char *msg) {
-    (void)user;
+/* Under systemd (it sets INVOCATION_ID), log lines go straight to journald.
+ * Going through stdout alone left the journal empty on a Pi whose unit sent
+ * stdout elsewhere; the native socket does not depend on that. Outside
+ * systemd, or if journald refuses, they go to stdout with a timestamp. */
+static bool g_journal;
+
+static void log_prio(int prio, const char *msg) {
+    if (g_journal && nxm_sd_journal("nxmesh-server", prio, msg) == 0) return;
     time_t t = time(NULL);
     struct tm tm;
     gmtime_r(&t, &tm);
     char ts[32];
     strftime(ts, sizeof(ts), "%Y-%m-%dT%H:%M:%SZ", &tm);
-    printf("%s %s\n", ts, msg);
-    fflush(stdout);
+    FILE *f = prio <= 4 ? stderr : stdout;
+    fprintf(f, "%s %s\n", ts, msg);
+    fflush(f);
+}
+
+static void log_line(void *user, const char *msg) {
+    (void)user;
+    log_prio(6, msg);
 }
 
 static void do_send(void *user, nxm_addr to, const uint8_t *data, size_t len) {
@@ -48,9 +60,12 @@ static void do_send(void *user, nxm_addr to, const uint8_t *data, size_t len) {
     if (sendto(g_fd, data, len, 0, (struct sockaddr *)&sa, sizeof(sa)) < 0) {
         static unsigned long fails;
         /* log the first few and then every 1000th, so a bad path is visible */
-        if (fails++ < 5 || fails % 1000 == 0)
-            fprintf(stderr, "sendto %u.%u.%u.%u:%u len %zu failed: %s (%lu so far)\n", to.ip >> 24, (to.ip >> 16) & 255,
-                    (to.ip >> 8) & 255, to.ip & 255, to.port, len, strerror(errno), fails);
+        if (fails++ < 5 || fails % 1000 == 0) {
+            char msg[160];
+            snprintf(msg, sizeof(msg), "sendto %u.%u.%u.%u:%u len %zu failed: %s (%lu so far)", to.ip >> 24,
+                     (to.ip >> 16) & 255, (to.ip >> 8) & 255, to.ip & 255, to.port, len, strerror(errno), fails);
+            log_prio(4, msg);
+        }
     }
 }
 
@@ -90,6 +105,8 @@ int main(int argc, char **argv) {
         else { usage(argv[0]); return 2; }
     }
     if (port <= 0 || port > 65535) { usage(argv[0]); return 2; }
+    g_journal = getenv("INVOCATION_ID") != NULL;
+    setvbuf(stdout, NULL, _IOLBF, 0);
 
     g_fd = socket(AF_INET, SOCK_DGRAM, 0);
     if (g_fd < 0) { perror("socket"); return 1; }
