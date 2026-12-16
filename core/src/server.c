@@ -188,10 +188,15 @@ static void room_destroy(nxm_server *s, nxm_srv_room *r, uint8_t reason, int exc
             client_closed(s, m, r->key, reason, now_us);
         }
     }
-    slog(s, "room %08x closed (reason %u)", r->key, reason);
     r->used = false;
     s->stats.rooms--;
+    const char *why = reason == NXM_CLOSE_DESTROYED_BY_USER     ? "host left"
+                      : reason == NXM_CLOSE_DESTROYED_BY_SYSTEM ? "host disconnected"
+                                                                : "closed by server";
+    slog(s, "room %08x closed (%s), %u room%s open", r->key, why, s->stats.rooms, s->stats.rooms == 1 ? "" : "s");
 }
+
+static unsigned room_players(const nxm_srv_room *r) { return r->netinfo[NXM_NI_NODE_COUNT]; }
 
 /* Remove a client from whatever room it is in. notify_self controls whether the
  * leaving client gets a "closed" push (no for a voluntary leave or a timeout). */
@@ -207,6 +212,8 @@ static void client_leave_room(nxm_server *s, nxm_srv_client *c, uint8_t host_rea
     c->room = -1;
     c->slot = 0;
     room_recount(r);
+    slog(s, "client %08x left room %08x, %u player%s in it", c->id, r->key, room_players(r),
+         room_players(r) == 1 ? "" : "s");
     room_push_all(s, r, now_us);
 }
 
@@ -398,8 +405,9 @@ static void on_create(nxm_server *s, nxm_srv_client *c, nxm_rd *r, uint64_t now_
     c->slot = 0;
     c->push_closed = false;
     s->stats.rooms++;
-    slog(s, "room %08x created by %08x lcid %016llx lobby '%s'%s", room->key, c->id,
-         (unsigned long long)nxm_get64(out + NXM_NI_LCID), room->lobby, room->bridged ? " (bridged)" : "");
+    slog(s, "room %08x opened by %08x lcid %016llx lobby '%s'%s, %u room%s open", room->key, c->id,
+         (unsigned long long)nxm_get64(out + NXM_NI_LCID), room->lobby, room->bridged ? " (bridged)" : "",
+         s->stats.rooms, s->stats.rooms == 1 ? "" : "s");
     respond(s, c, req_id, NXM_T_CREATE, NXM_OK, room->key);
     mark_push(s, c, now_us);
 }
@@ -482,6 +490,8 @@ static void on_join(nxm_server *s, nxm_srv_client *c, nxm_rd *r, uint64_t now_us
     c->room = (int)(room - s->rooms);
     c->slot = slot;
     c->push_closed = false;
+    slog(s, "client %08x joined room %08x as player %d, %u players in it", c->id, room->key, slot + 1,
+         room_players(room));
     respond(s, c, req_id, NXM_T_JOIN, NXM_OK, (uint32_t)slot);
     room_push_all(s, room, now_us);
 }
@@ -528,6 +538,8 @@ static void on_join_answer(nxm_server *s, nxm_srv_client *host, nxm_rd *r, uint6
     c->room = host->room;
     c->slot = slot;
     c->push_closed = false;
+    slog(s, "client %08x joined bridged room %08x as player %d, %u players in it", c->id, room->key, slot + 1,
+         room_players(room));
     respond(s, c, req_id, NXM_T_JOIN, NXM_OK, (uint32_t)slot);
     room_push_all(s, room, now_us);
 }
@@ -641,8 +653,10 @@ void nxm_server_tick(nxm_server *s, uint64_t now_us) {
         nxm_srv_client *c = &s->clients[i];
         if (!c->used) continue;
         if (now_us - c->last_rx_us > NXM_SRV_CLIENT_TIMEOUT_US) {
-            slog(s, "client %08x timed out", c->id);
+            uint32_t id = c->id;
             client_free(s, c, now_us);
+            slog(s, "client %08x disconnected (no packets for %us), %u client%s online", id,
+                 (unsigned)(NXM_SRV_CLIENT_TIMEOUT_US / 1000000u), s->stats.clients, s->stats.clients == 1 ? "" : "s");
             continue;
         }
         if (c->acked_version != c->push_version && now_us - c->last_push_us >= NXM_SRV_PUSH_INTERVAL_US)
