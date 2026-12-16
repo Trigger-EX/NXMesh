@@ -1,7 +1,7 @@
 #!/bin/bash
 # Build a ready-to-flash Raspberry Pi OS Lite (32-bit) image with the air bridge
 # in it: the patched rtw88 driver for every kernel in the image (Pi Zero/1, 2/3,
-# 4/5), the ldn library, the bridge, its boot services and a hardware watchdog.
+# 4/5), the ldn library, the bridge and its boot services.
 # No keys go in the image: after flashing, put prod.keys in the "nxmesh" folder
 # of the boot partition (any PC can open it).
 #
@@ -187,9 +187,6 @@ install -m 644 "$REPO/bridge/image/ssh-hostkeys.conf" "$ROOT/etc/systemd/system/
 # interfaces (else it may join the home Wi-Fi on the adapter, not the Pi's own)
 install -d "$ROOT/etc/NetworkManager/conf.d"
 printf '[keyfile]\nunmanaged-devices=interface-name:ldn*;driver:rtw_8812au\n' > "$ROOT/etc/NetworkManager/conf.d/nxmesh-ldn.conf"
-# a hung Pi reboots itself
-install -d "$ROOT/etc/systemd/system.conf.d"
-printf '[Manager]\nRuntimeWatchdogSec=15s\n' > "$ROOT/etc/systemd/system.conf.d/nxmesh-watchdog.conf"
 # the driver is built for these kernels: an upgrade must not replace them
 chroot "$ROOT" sh -c 'apt-mark hold $(dpkg-query -W -f "\${Package}\n" "linux-image-*" "linux-headers-*" 2>/dev/null) >/dev/null'
 

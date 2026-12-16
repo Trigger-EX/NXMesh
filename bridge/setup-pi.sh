@@ -74,12 +74,6 @@ say "ldn library"
 /opt/ldn-venv/bin/pip install --upgrade pip
 /opt/ldn-venv/bin/pip install ldn==0.0.22
 
-say "watchdog"
-# a hung Pi reboots itself instead of waiting for someone to pull the plug
-install -d /etc/systemd/system.conf.d
-printf '[Manager]\nRuntimeWatchdogSec=15s\n' > /etc/systemd/system.conf.d/nxmesh-watchdog.conf
-systemctl daemon-reexec
-
 say "bridge service"
 # shellcheck disable=SC2086
 "$REPO/bridge/install.sh" --python /opt/ldn-venv/bin/python $ARGS

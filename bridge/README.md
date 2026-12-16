@@ -126,7 +126,7 @@ sudo ~/nxmesh/bridge/setup-pi.sh --server <PUBLIC server address>:11453 \
 ```
 
 `setup-pi.sh` does steps 1 to 3 and the install below: kernel headers, the
-patched driver, a venv with `ldn`, the bridge, a hardware watchdog and the boot
+patched driver, a venv with `ldn`, the bridge and the boot
 service. It takes 30 to 60 minutes on a Pi Zero. If it says the kernel was
 updated, reboot and run the same command again.
 
