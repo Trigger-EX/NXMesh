@@ -15,7 +15,7 @@ char g_version[32];
 
 class EnabledToggleListItem : public tsl::elm::ToggleListItem {
 public:
-    EnabledToggleListItem() : ToggleListItem("Enabled", false) {
+    EnabledToggleListItem() : ToggleListItem("nxmesh", false) {
         u32 enabled;
         Result rc;
 
@@ -62,16 +62,22 @@ public:
     MainGui() { }
 
     virtual tsl::elm::Element* createUI() override {
-        auto frame = new tsl::elm::OverlayFrame("ldn_mitm", g_version);
+        auto frame = new tsl::elm::OverlayFrame("nxmesh", g_version);
 
         auto list = new tsl::elm::List();
 
         if (g_state == State::Error) {
-            list->addItem(new tsl::elm::ListItem("ldn_mitm is not loaded."));
+            list->addItem(new tsl::elm::ListItem("nxmesh is not loaded."));
         } else if (g_state == State::Uninit) {
             list->addItem(new tsl::elm::ListItem("wrong state"));
         } else {
             list->addItem(new EnabledToggleListItem());
+            list->addItem(new tsl::elm::CustomDrawer([](tsl::gfx::Renderer *r, s32 x, s32 y, s32 w, s32 h) {
+                r->drawString("On: local wireless goes through nxmesh.\n"
+                              "Off: normal local wireless, same room only.\n"
+                              "Close and reopen the game after changing it.",
+                              false, x + 4, y + 26, 16, tsl::gfx::Renderer::a(tsl::style::color::ColorDescription));
+            }), 84);
             list->addItem(new LoggingToggleListItem());
         }
 
