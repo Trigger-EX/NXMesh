@@ -75,11 +75,14 @@ void printStatus() {
     if (R_FAILED(rc)) {
         die("failed to get enabled status");
     }
-    printf("ldn_mitm(Y): %s\n", getOnOff(enabled));
+    printf("nxmesh(Y): %s\n", getOnOff(enabled));
 
     putchar('\n');
-    puts("Press X: toggle logging (sd:/ldn_mitm.log)");
-    puts("Press Y: toggle ldn_mitm");
+    puts("Press X: toggle logging (sd:/nxmesh.log)");
+    puts("Press Y: toggle nxmesh");
+    puts("         on:  local wireless goes through nxmesh");
+    puts("         off: normal local wireless, same room only");
+    puts("         close and reopen the game after changing it");
     puts("Press +: exit");
 }
 
@@ -131,7 +134,7 @@ void getLdnMitmConfig() {
     }
 
     printf("error code: 0x%x, 0x%x\n", rc, namedRc);
-    die("ldn_mitm is not loaded");
+    die("nxmesh is not loaded");
 }
 
 int main(int argc, char* argv[]) {

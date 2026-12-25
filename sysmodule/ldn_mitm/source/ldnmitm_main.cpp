@@ -262,11 +262,12 @@ namespace ams {
         /* Decide what we are before touching any service: without a config
          * file this is stock ldn_mitm (LAN play) and bsd:u is left alone. */
         mitm::ldn::NxMeshConfig::Load();
+        mitm::ldn::LdnConfig::Load();
         if (mitm::ldn::NxMeshConfig::Get().log) {
             SetLogging(1);
         }
         R_ABORT_UNLESS(log::Initialize());
-        LogFormat("main: nxmesh %s, mode %s", GITDESCVER, mitm::ldn::NxMeshConfig::ObserveEnabled() ? "observe" : (mitm::ldn::NxMeshConfig::InternetEnabled() ? "internet" : "lan"));
+        LogFormat("main: nxmesh %s, %s, mode %s", GITDESCVER, mitm::ldn::LdnConfig::getEnabled() ? "on" : "off", mitm::ldn::NxMeshConfig::ObserveEnabled() ? "observe" : (mitm::ldn::NxMeshConfig::InternetEnabled() ? "internet" : "lan"));
         mitm::ldn::trace::Start();
 
         constexpr sm::ServiceName LdnServiceName = sm::ServiceName::Encode("ldn:u");

@@ -8,6 +8,11 @@ namespace ams::mitm::ldn {
 
     class LdnConfig {
         public:
+            /* Present while nxmesh is switched off, so the choice outlives a
+             * reboot. Can also be created or deleted by hand. */
+            static constexpr const char OffFilePath[] = "sdmc:/config/nxmesh/off";
+            /* Reads the saved choice; call once at boot, after the SD mount. */
+            static void Load();
             static bool getEnabled() {
                 return LdnEnabled;
             }

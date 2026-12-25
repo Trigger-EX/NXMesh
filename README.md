@@ -119,6 +119,21 @@ Atmosphère does not require a firmware update.
 
 Without a config file, or with `mode = lan`, it behaves like stock ldn_mitm.
 
+## Switching nxmesh off for normal local wireless
+
+While nxmesh is on, games never use the console's radio for local wireless, so
+consoles in the same room are only reachable through the server. To play with
+them the normal way, switch nxmesh off:
+
+- **Tesla overlay:** open the `ldnmitm_config` overlay and turn `nxmesh` off.
+- **Homebrew menu:** open `ldnmitm_config` and press Y.
+- **From a PC:** create an empty file `config/nxmesh/off` (no extension) on the
+  SD card, then boot.
+
+Close and reopen the game after changing it. No reboot is needed, and the
+setting stays as you left it across reboots. Switch it on again the same way
+(or delete the file). While it is off the console does not contact the server.
+
 ## Building the sysmodule
 
 Needs devkitA64 with libnx.

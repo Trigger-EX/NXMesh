@@ -65,10 +65,15 @@ namespace ams::mitm::ldn {
             trace::Record("CreateClientProcessMonitor", ResultSuccess(), 1);
             return sm::mitm::ResultShouldForwardToSession();
         }
+        if (!LdnConfig::getEnabled()) {
+            /* Switched off: the game talks to the real service, so it has to
+             * register with that one, not with our stub. */
+            trace::Record("CreateClientProcessMonitor", ResultSuccess(), 1);
+            return sm::mitm::ResultShouldForwardToSession();
+        }
         trace::Record("CreateClientProcessMonitor", ResultSuccess());
 
-        // Always create the monitor, regardless of ldn_mitm being enabled
-        // This is required for firmware 18.0.0+ compatibility (Pokemon Legends Z-A)
+        // Our stub: required for firmware 18.0.0+ compatibility (Pokemon Legends Z-A)
         out.SetValue(sf::CreateSharedObjectEmplaced<IClientProcessMonitorInterface, IClientProcessMonitor>());
         return 0;
     }
